@@ -1,0 +1,115 @@
+name: Verify PayOps AI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: payops
+          POSTGRES_PASSWORD: payops-ci-database
+          POSTGRES_DB: payops_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U payops -d payops_test"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      PAYOPS_AI_PROVIDER: simulated
+      PYTHONPATH: backend
+      PAYOPS_TEST_POSTGRES: postgresql://payops:payops-ci-database@127.0.0.1:5432/payops_test
+      PAYOPS_TEST_LEDGER_URL: http://127.0.0.1:18081
+      PAYOPS_TEST_LEDGER_CLIENT_TOKEN: disposable-ci-ledger-client
+      PAYOPS_TEST_LEDGER_ADMIN_TOKEN: disposable-ci-ledger-admin
+      LEDGER_REVISION: 50e0c969d4895148a01600df1aa423a85de77572
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - run: python -m pip install -r backend/requirements-dev.txt
+      - name: Apply pinned Ledger Engine and start it
+        env:
+          PGPASSWORD: payops-ci-database
+          DATABASE_URL: postgresql://payops:payops-ci-database@127.0.0.1:5432/ledger?sslmode=disable
+          LEDGER_ADDR: 127.0.0.1:18081
+          LEDGER_API_TOKEN: disposable-ci-ledger-client
+          LEDGER_ADMIN_TOKEN: disposable-ci-ledger-admin
+        run: |
+          createdb -h 127.0.0.1 -U payops ledger
+          git init "$RUNNER_TEMP/ledger"
+          git -C "$RUNNER_TEMP/ledger" remote add origin https://github.com/ulekarsiddhant0-boop/ledger-engine.git
+          git -C "$RUNNER_TEMP/ledger" fetch --depth=1 origin "$LEDGER_REVISION"
+          git -C "$RUNNER_TEMP/ledger" checkout --detach FETCH_HEAD
+          cd "$RUNNER_TEMP/ledger"
+          test "$(git rev-parse HEAD)" = "$LEDGER_REVISION"
+          go run ./cmd/migrate
+          go build -o "$RUNNER_TEMP/ledger-server" ./cmd/server
+          "$RUNNER_TEMP/ledger-server" > "$RUNNER_TEMP/ledger-server.log" 2>&1 &
+          curl --retry 30 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:18081/ready
+      - run: python -m ruff check backend evaluations scripts
+      - run: python -m pytest --cov=app --cov-report=term-missing
+      - run: python -m evaluations.run --require-pass
+
+  frontend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: payops
+          POSTGRES_PASSWORD: payops-ci-database
+          POSTGRES_DB: payops_browser_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U payops -d payops_browser_test"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run lint
+      - run: npm --prefix frontend test
+      - run: npm --prefix frontend run build
+      - run: python -m pip install -r backend/requirements.txt
+      - run: npm --prefix frontend exec -- playwright install --with-deps chromium
+      - name: Verify UI workflows on SQLite
+        run: npm --prefix frontend run test:e2e
+      - name: Verify UI workflows on PostgreSQL
+        env:
+          PAYOPS_E2E_DATABASE_URL: postgresql://payops:payops-ci-database@127.0.0.1:5432/payops_browser_test?sslmode=disable
+        run: npm --prefix frontend run test:e2e
+      - name: Upload failing browser run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failures
+          path: frontend/test-results/
+          if-no-files-found: ignore

@@ -1,0 +1,65 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Generate a demo .env file first}
+      PAYOPS_DB_PASSWORD: ${PAYOPS_DB_PASSWORD:?Generate a demo .env file first}
+      LEDGER_DB_PASSWORD: ${LEDGER_DB_PASSWORD:?Generate a demo .env file first}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/init-databases.sh:/docker-entrypoint-initdb.d/10-payops.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  ledger:
+    build:
+      context: services/ledger
+    entrypoint: ["/bin/sh", "-ec", "ledger-migrate && exec ledger-server"]
+    environment:
+      DATABASE_URL: postgresql://payops_ledger:${LEDGER_DB_PASSWORD}@postgres:5432/ledger
+      LEDGER_ADDR: ":8080"
+      LEDGER_API_TOKEN: ${LEDGER_CLIENT_TOKEN:?Generate a demo .env file first}
+      LEDGER_ADMIN_TOKEN: ${LEDGER_PROVISION_TOKEN:?Generate a demo .env file first}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: .
+    environment:
+      PAYOPS_DATABASE_URL: postgresql://payops_app:${PAYOPS_DB_PASSWORD}@postgres:5432/payops
+      PAYOPS_SESSION_KEY: ${PAYOPS_SESSION_KEY:?Generate a demo .env file first}
+      PAYOPS_SECURE_COOKIE: ${PAYOPS_SECURE_COOKIE:-false}
+      PAYOPS_PUBLIC_ORIGIN: ${PAYOPS_PUBLIC_ORIGIN:-}
+      PAYOPS_DEMO_LOGIN: ${PAYOPS_DEMO_LOGIN:-true}
+      PAYOPS_SEED_COUNT: ${PAYOPS_SEED_COUNT:-320}
+      PAYOPS_AI_PROVIDER: ${PAYOPS_AI_PROVIDER:-simulated}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      LEDGER_URL: http://ledger:8080
+      LEDGER_CLIENT_TOKEN: ${LEDGER_CLIENT_TOKEN}
+      LEDGER_PROVISION_TOKEN: ${LEDGER_PROVISION_TOKEN}
+    depends_on:
+      ledger:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PAYOPS_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD","python","-c","from urllib.request import urlopen; urlopen('http://localhost:8000/ready', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  postgres-data:

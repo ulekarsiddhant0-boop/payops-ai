@@ -1,0 +1,55 @@
+{
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 4, GenuineIntel",
+    "logical_cpu_count": 8,
+    "python": "3.13.14",
+    "database": "SQLite",
+    "transport": "FastAPI in-process HTTP test transport",
+    "provider": "simulated"
+  },
+  "dataset_payments": 10000,
+  "seed": {
+    "requests": 1,
+    "concurrency": 1,
+    "median_ms": 5526.82,
+    "p95_ms": 5526.82,
+    "errors": 0,
+    "requests_per_second": 0.18
+  },
+  "overview": {
+    "requests": 25,
+    "concurrency": 1,
+    "median_ms": 467.66,
+    "p95_ms": 591.6,
+    "errors": 0,
+    "requests_per_second": 2.09
+  },
+  "filtered_payments": {
+    "requests": 80,
+    "concurrency": 8,
+    "median_ms": 54.49,
+    "p95_ms": 73.43,
+    "errors": 0,
+    "requests_per_second": 139.57
+  },
+  "reconciliation": {
+    "requests": 12,
+    "concurrency": 1,
+    "median_ms": 1053.76,
+    "p95_ms": 1338.15,
+    "errors": 0,
+    "requests_per_second": 0.95,
+    "records_per_second_at_median": 9489.83
+  },
+  "investigation": {
+    "requests": 25,
+    "concurrency": 1,
+    "median_ms": 750.53,
+    "p95_ms": 1339.34,
+    "errors": 0,
+    "requests_per_second": 1.19
+  },
+  "limitations": "Fresh database, one merchant, simulated provider, no network latency, single local process."
+}

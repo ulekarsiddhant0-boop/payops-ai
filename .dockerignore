@@ -1,0 +1,14 @@
+.git
+.dev
+.local-tools
+.venv
+.data
+.env
+.env.*
+frontend/node_modules
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+services/ledger/upstream
+**/__pycache__
+**/.pytest_cache
