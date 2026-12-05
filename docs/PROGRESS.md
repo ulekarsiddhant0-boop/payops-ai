@@ -12,8 +12,8 @@ PayOps AI implements the seeded settlement and failed-payment workflows inside t
 - [x] Run backend and browser tests against SQLite and PostgreSQL, a 61-scenario offline evaluation, and a 10,000-payment benchmark.
 - [x] Prepare local startup, Docker Compose, CI, demo and interview documentation.
 - [x] Capture live screenshots of the overview, investigation, reconciliation, approval, and mobile light theme.
-- [ ] Run the native Go service and verify real journal traffic in an environment where the ledger binary can execute.
-- [ ] Verify the GitHub Actions results for the publication build.
+- [x] Run the native Go service and verify real journal traffic on the GitHub Actions Linux runner.
+- [x] Verify the GitHub Actions results for the publication build.
 - [ ] Evaluate hosted-model behavior with separately authorized provider credentials.
 
 ## Verification matrix
@@ -26,6 +26,7 @@ PayOps AI implements the seeded settlement and failed-payment workflows inside t
 | Backend test run | 114 passed, 2 native Go integration tests skipped, 87% measured line coverage. PostgreSQL tests enabled. One earlier run hit an intermittent local PostgreSQL connection timeout. The final run passed using the disposable loopback database with `sslmode=disable`. |
 | Frontend build and unit tests | Vite production build and TypeScript checks passed. Vitest passed 11 tests. |
 | Browser workflows | All six Playwright tests passed on both SQLite and PostgreSQL. They covered settlement injection through approval, execution, audit and clean rerun, failed-payment investigation through rejection, merchant isolation, anomaly investigation, API error recovery, and mobile theme persistence. |
+| GitHub Actions publication run | Both jobs passed. The backend ran 116 tests, including both live Go integration cases. Playwright passed all six scenarios on each database. [Publication verification run](https://github.com/ulekarsiddhant0-boop/payops-ai/actions/runs/47533415552) |
 | Ledger integration | Pinned revision matched the public main ref. The Go server and migration commands built. Mocked HTTP contract tests and application recovery tests passed. All five upstream SQL migrations applied to a disposable PostgreSQL database. The database posted a balanced journal and rolled back an imbalanced journal. Windows Application Control blocked the compiled Go binaries from running. |
 | Docker Compose | `docker compose config --quiet` passed. Desktop's Linux engine returned HTTP 500 and WSL reported disabled virtualization, so image builds and Compose startup are unverified on this host. |
 | AI evaluation | 61 of 61 completed by the offline workflow. The one-record baseline identified 21 of 61. No unsupported claims or unauthorized executions occurred. See [methodology and limits](../evaluations/README.md). |
@@ -64,7 +65,7 @@ The reconciliation median corresponds to about 6,914 records per second. After r
 
 1. Rehearse `PAY-1043` and `PAY-1042` using the demo script and explain the evidence and approval checks.
 2. Read the architecture and interview guides. Run the exercises for a reconciliation rule, stale decision, and webhook replay.
-3. Verify the Go-enabled configuration and the two live-ledger tests on a compatible host.
+3. Review the Go-enabled test results and rerun the Docker Compose deployment checks on a compatible host.
 4. Review the upstream licensing status before redistributing a built ledger image. The integration fetches the upstream source separately.
 5. Confirm local environment files, database files, runtimes and dependencies remain ignored. Use a public-safe author identity when committing.
 6. Review the GitHub Actions results before adding a status badge.
