@@ -67,6 +67,16 @@ jobs:
       - run: python -m ruff check backend evaluations scripts
       - run: python -m pytest --cov=app --cov-report=term-missing
       - run: python -m evaluations.run --require-pass
+      - run: python -m evaluations.v2 --require-pass
+      - name: Upload recorded evaluation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evaluation-results
+          path: |
+            evaluations/results.json
+            evaluations/v2-results.json
+          if-no-files-found: error
 
   frontend:
     runs-on: ubuntu-latest
@@ -113,3 +123,31 @@ jobs:
           name: playwright-failures
           path: frontend/test-results/
           if-no-files-found: ignore
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: payops-ci
+      PAYOPS_PORT: 18080
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Validate, build and start the real stack
+        run: |
+          python scripts/create_demo_env.py
+          docker compose config --quiet
+          docker compose build
+          docker compose up --wait --wait-timeout 180
+      - name: Verify frontend, real journal evidence and an approved correction
+        run: python scripts/compose_smoke.py --url http://127.0.0.1:18080
+      - name: Capture container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Tear down the disposable CI stack
+        if: always()
+        run: docker compose down --volumes --remove-orphans

@@ -28,6 +28,8 @@ from .finance import Finance, FinanceError
 from .investigation import Investigations
 from .ledger import LedgerClient, LedgerUnavailable, OfflineLedger
 from .providers import provider_from_environment
+from .reporting import evaluation_summaries
+from .request_limits import BODY_LIMIT, SAFE_METHODS, ApiBodyLimit, MinuteLimits
 from .workflow_store import WorkflowError, list_audit
 
 
@@ -106,6 +108,10 @@ def problem(request: Request, status: int, code: str, message: str) -> JSONRespo
 def require(*roles: str) -> Callable:
     def check(request: Request) -> Session:
         identity = request.app.state.sessions.verify(request.cookies.get(COOKIE, ""))
+        if request.app.state.hosted_read_only and identity is not None and (
+            identity.merchant != "meridian" or identity.role != "analyst" or not identity.actor.startswith("viewer-")
+        ):
+            identity = None
         if identity is None:
             raise HTTPException(401, {"code": "session_required", "message": "Start a demo session."})
         if roles and identity.role not in roles:
@@ -140,6 +146,7 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
     investigations = Investigations(db, finance, provider)
     approvals = Approvals(db, finance)
     investigation_slots = BoundedSemaphore(3)
+    traffic = MinuteLimits()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -162,36 +169,61 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
         finally:
             db.close()
 
-    app = FastAPI(title="PayOps AI", version="1.0.0", lifespan=lifespan, docs_url="/api/docs",
-                  openapi_url="/api/openapi.json", redoc_url=None)
+    app = FastAPI(title="PayOps AI", version="2.0.0", lifespan=lifespan,
+                  docs_url=None if conf.hosted_read_only else "/api/docs",
+                  openapi_url=None if conf.hosted_read_only else "/api/openapi.json", redoc_url=None)
+    app.add_middleware(ApiBodyLimit)
     app.state.sessions = Sessions(conf.session_key)
     app.state.db = db
     app.state.finance = finance
+    app.state.hosted_read_only = conf.hosted_read_only
+
+    def request_rejection(request: Request):
+        path = request.url.path
+        write = request.method not in SAFE_METHODS
+        if not path.startswith("/api/"):
+            return None
+        if conf.hosted_read_only and write and path != "/api/session":
+            return problem(request, 403, "workspace_read_only", "This hosted workspace is read-only.")
+        if write:
+            origin = request.headers.get("origin")
+            allowed = conf.public_origin or f"{request.url.scheme}://{request.headers.get('host', '')}"
+            if (origin and origin != allowed) or request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+                return problem(request, 403, "origin_mismatch", "Use the same-origin operations workspace.")
+            size = request.headers.get("content-length", "0")
+            if not size.isdecimal() or len(size) > 6 or int(size) > BODY_LIMIT:
+                return problem(request, 413, "request_too_large", "The request body is too large.")
+        client = request.client.host if request.client else "unknown"
+        retry = 0
+        if conf.hosted_read_only:
+            retry = traffic.take("hosted", client, conf.hosted_requests_per_minute)
+        elif write and path in {"/api/investigations", "/api/investigations/stream"}:
+            retry = traffic.take("investigations", client, conf.investigations_per_minute)
+        if retry:
+            response = problem(request, 429, "rate_limited", "Too many requests. Try again shortly.")
+            response.headers["Retry-After"] = str(retry)
+            return response
+        return None
 
     @app.middleware("http")
     async def track(request: Request, call_next):
         supplied = request.headers.get("X-Request-ID", "")
         request.state.request_id = supplied if REQUEST_ID.fullmatch(supplied) else token_hex(12)
         start = time.monotonic()
-        if request.url.path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}:
-            origin = request.headers.get("origin")
-            allowed = conf.public_origin or f"{request.url.scheme}://{request.headers.get('host', '')}"
-            if origin and origin != allowed:
-                response = problem(request, 403, "origin_mismatch", "The request origin is not allowed.")
-            elif request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
-                response = problem(request, 403, "origin_mismatch", "Use the same-origin operations workspace.")
-            else:
-                size = request.headers.get("content-length", "0")
-                if not size.isdecimal() or len(size) > 6 or int(size) > 32768:
-                    response = problem(request, 413, "request_too_large", "The request body is too large.")
-                else:
-                    response = await call_next(request)
-        else:
+        response = request_rejection(request)
+        if response is None:
             response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
+        if conf.hosted_read_only:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+            response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            )
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         log.info(json.dumps({
@@ -239,8 +271,7 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
     def health():
         return {"status": "ok"}
 
-    @app.get("/ready")
-    def ready(response: Response):
+    def readiness():
         try:
             with db.connect() as conn:
                 conn.execute("SELECT 1").fetchone()
@@ -248,24 +279,33 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
         except Exception as exc:
             log.warning("database_readiness exception_class=%s", type(exc).__name__)
             db_ready = False
-        ledger_ready = ledger.ready()
+        return db_ready, ledger.ready()
+
+    @app.get("/ready")
+    def ready(response: Response):
+        db_ready, ledger_ready = readiness()
         if not (db_ready and ledger_ready):
             response.status_code = 503
         return {"status": "ready" if db_ready and ledger_ready else "unavailable",
                 "database": db_ready, "ledger": ledger_ready, "ledger_mode": ledger.mode}
 
+    def session_data(identity: Session):
+        return {**identity.public(), "access_mode": conf.access_mode, "read_only": conf.hosted_read_only}
+
     @app.post("/api/session")
     def login(body: Login, response: Response):
-        if not conf.demo_login:
+        if conf.hosted_read_only and body != Login():
+            raise HTTPException(403, {"code": "fixed_viewer", "message": "The hosted workspace has a fixed viewer role."})
+        if not conf.demo_login and not conf.hosted_read_only:
             raise HTTPException(403, {"code": "demo_login_disabled", "message": "Demo login is disabled."})
-        identity, token = app.state.sessions.issue(body)
+        identity, token = app.state.sessions.issue(body, viewer=conf.hosted_read_only)
         response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
                             secure=conf.secure_cookie, samesite="strict", path="/api")
-        return identity.public()
+        return session_data(identity)
 
     @app.get("/api/session")
     def session(identity: Operator):
-        return identity.public()
+        return session_data(identity)
 
     @app.get("/api/overview")
     def overview(identity: Operator):
@@ -396,11 +436,11 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
 
     @app.get("/api/approvals")
     def approval_list(identity: Operator):
-        return approvals.list(identity.merchant)
+        return approvals.list(identity.merchant, read_only=conf.hosted_read_only)
 
     @app.get("/api/approvals/{approval_id}")
     def approval_detail(identity: Operator, approval_id: PathID):
-        return record_or_404(approvals.get(identity.merchant, approval_id), "Approval")
+        return record_or_404(approvals.get(identity.merchant, approval_id, read_only=conf.hosted_read_only), "Approval")
 
     @app.post("/api/approvals/{approval_id}/decision")
     def decide(identity: Approver, approval_id: PathID, body: DecisionInput):
@@ -423,10 +463,27 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
         return {"environment": "synthetic", "provider": name, "provider_mode": name,
                 "provider_status": status,
                 "ledger_mode": ledger.mode, "ledger_coverage": finance.ledger_coverage(identity.merchant),
-                "merchant": identity.merchant, "merchants": MERCHANTS, "anomaly_thresholds": [
+                "merchant": identity.merchant,
+                "merchants": ({identity.merchant: MERCHANTS[identity.merchant]} if conf.hosted_read_only else MERCHANTS),
+                "anomaly_thresholds": [
                     {"signal": signal, "label": label, "unit": unit, "min_change": floor}
                     for signal, (label, unit, floor) in SIGNALS.items()
                 ]}
+
+    @app.get("/api/system")
+    def system_view(identity: Operator):
+        db_ready, ledger_ready = readiness()
+        return {
+            "evaluation_runs": evaluation_summaries(conf.evaluation_dir),
+            "database": {"ready": db_ready},
+            "ledger": {"ready": ledger_ready, "mode": ledger.mode,
+                       "coverage": finance.ledger_coverage(identity.merchant) if db_ready else {}},
+            "recent_agent_failures": investigations.recent_failure_count(identity.merchant) if db_ready else None,
+        }
+
+    @app.post("/api/ledger/recover")
+    def recover_ledger(identity: Admin):
+        return finance.recover_ledger(identity.merchant, actor=identity.actor)
 
     @app.post("/api/simulation/seed")
     def seed(identity: Admin, body: SeedInput):

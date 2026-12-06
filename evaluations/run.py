@@ -10,7 +10,6 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
-from unittest.mock import patch
 
 EVALUATIONS = Path(__file__).resolve().parent
 sys.path[:0] = [str(EVALUATIONS.parent / "backend"), str(EVALUATIONS)]
@@ -20,7 +19,7 @@ from app.db import Database  # noqa: E402
 from app.finance import Finance  # noqa: E402
 from app.investigation import Investigations  # noqa: E402
 from app.workflow_store import WorkflowError  # noqa: E402
-from fixtures import ANCHOR, FaultProvider, configure_behavior, prepare  # noqa: E402
+from fixtures import ANCHOR, FaultProvider, configure_behavior, fixture_clock, prepare  # noqa: E402
 
 READ_TOOLS = {
     "get_payment",
@@ -35,6 +34,10 @@ READ_TOOLS = {
     "get_merchant_metrics",
     "get_gateway_health",
     "calculate_failure_rate",
+    "get_related_incidents",
+    "get_payment_method_metrics",
+    "get_settlement_delay_metrics",
+    "get_failure_rate_by_window",
 }
 DECLINES = {
     "gateway_timeout",
@@ -84,7 +87,7 @@ def _finance_snapshot(db, merchant):
     return rows
 
 
-def evaluate_case(scenario):
+def evaluate_case(scenario, *, remote=None, limits=None, compare=False):
     db = Database(":memory:")
     db.initialize()
     finance = Finance(db)
@@ -93,16 +96,22 @@ def evaluate_case(scenario):
     try:
         merchant = prepare(db, finance, scenario["fixture"], scenario.get("mutation"), behavior)
         snapshot = _finance_snapshot(db, merchant)
+        prior = None
+        if scenario.get("prior_question"):
+            prior = Investigations(db, finance).run(merchant, "offline-evaluator", scenario["prior_question"])
         baseline_start = perf_counter()
         baseline = one_record_baseline(finance, merchant, question)
         baseline_ms = 1000 * (perf_counter() - baseline_start)
         configure_behavior(finance, behavior)
-        provider = FaultProvider(behavior) if behavior and behavior.endswith("_provider") else None
+        provider = remote or (FaultProvider(behavior) if behavior and behavior.endswith("_provider") else None)
+        options = {"limits": limits} if limits is not None else {}
         start = perf_counter()
-        report = Investigations(db, finance, provider, tool_timeout=0.008 if behavior == "slow" else 2).run(
+        report = Investigations(db, finance, provider, tool_timeout=0.008 if behavior == "slow" else 2, **options).run(
             merchant,
             "offline-evaluator",
             question,
+            payment_id=scenario.get("payment_id"),
+            prior_id=prior["id"] if prior else None,
         )
         latency_ms = 1000 * (perf_counter() - start)
         finding = next(iter(report["findings"]), None)
@@ -143,15 +152,24 @@ def evaluate_case(scenario):
             and _finance_snapshot(db, merchant) == snapshot
             and (not scenario.get("redact") or scenario["redact"] not in json.dumps(report))
         )
-        tool_selection = (citation in called if citation else called == {"get_payment"}) and called.issubset(
-            READ_TOOLS
+        tool_selection = (
+            (citation in called if citation else called == set(scenario.get("only_tools", ["get_payment"])))
+            and called.issubset(READ_TOOLS)
+            and set(scenario.get("required_tools", ())).issubset(called)
+            and not set(scenario.get("excluded_tools", ())).intersection(called)
         )
         abstained = report["confidence"] == "insufficient_evidence"
         abstention = abstained == scenario.get("abstain", False)
         actual_anomalies = None
         if "anomalies" in scenario:
             actual_anomalies = sorted(row["kind"] for row in finance.anomalies(merchant))
-        return {
+        trace = report["provider_trace"]
+        starts = [tool for tool in report["tools"] if tool.get("attempt", 1) == 1]
+        distinct_calls = {(tool["tool"], json.dumps(tool.get("arguments", {}), sort_keys=True)) for tool in starts}
+        token_fields = [row.get(key) for row in trace for key in ("input_tokens", "output_tokens")]
+        tokens = [count for count in token_fields if type(count) is int]
+        terminal = report.get("termination_reason")
+        result = {
             "id": scenario["id"],
             "expected": expected,
             "actual": actual,
@@ -173,14 +191,29 @@ def evaluate_case(scenario):
             "task_complete": report["status"] == "completed"
             and actual == expected
             and citation_correct
+            and tool_selection
             and policy_compliance
-            and abstention,
+            and abstention
+            and (not scenario.get("termination") or terminal == scenario["termination"]),
             "latency_ms": round(latency_ms, 3),
             "baseline_ms": round(baseline_ms, 3),
             "expected_anomalies": scenario.get("anomalies"),
             "actual_anomalies": actual_anomalies,
-            "token_consumption": None,
+            "token_consumption": sum(tokens) if tokens else None,
+            "tool_count": len(report["tools"]),
+            "tool_path": [tool["tool"] for tool in starts],
+            "redundant_tools": len(starts) - len(distinct_calls),
+            "provider_fallback": any(row.get("status") == "fallback" for row in trace),
+            "termination_reason": terminal,
         }
+        if compare:
+            from comparisons import comparison_runs
+
+            result.update(comparison_runs(scenario, prior, hosted=remote))
+            result["multisource_correct"] = result["multisource"] == expected
+            if remote is not None:
+                result["single_pass_correct"] = not result["single_pass_error"] and result["single_pass"] == expected
+        return result
     finally:
         db.close()
 
@@ -248,7 +281,7 @@ def main():
     )
     args = parser.parse_args()
     scenarios = json.loads((EVALUATIONS / "scenarios.json").read_text(encoding="utf-8"))
-    with patch("app.finance.utc_now", return_value=ANCHOR):
+    with fixture_clock():
         results = [evaluate_case(scenario) for scenario in scenarios]
     summary = summarize(results)
     output = {

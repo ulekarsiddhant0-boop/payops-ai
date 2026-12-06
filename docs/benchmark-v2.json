@@ -1,0 +1,56 @@
+{
+  "generated_at": "2026-12-06T03:23:09.799998+00:00",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 4, GenuineIntel",
+    "logical_cpu_count": 8,
+    "python": "3.13.14",
+    "database": "SQLite",
+    "transport": "FastAPI in-process HTTP test transport",
+    "provider": "simulated"
+  },
+  "dataset_payments": 10000,
+  "seed": {
+    "requests": 1,
+    "concurrency": 1,
+    "median_ms": 97866.22,
+    "p95_ms": 97866.22,
+    "errors": 0,
+    "requests_per_second": 0.01
+  },
+  "overview": {
+    "requests": 25,
+    "concurrency": 1,
+    "median_ms": 340.8,
+    "p95_ms": 665.55,
+    "errors": 0,
+    "requests_per_second": 2.57
+  },
+  "filtered_payments": {
+    "requests": 80,
+    "concurrency": 8,
+    "median_ms": 139.62,
+    "p95_ms": 196.19,
+    "errors": 0,
+    "requests_per_second": 52.54
+  },
+  "reconciliation": {
+    "requests": 12,
+    "concurrency": 1,
+    "median_ms": 10217.01,
+    "p95_ms": 16493.02,
+    "errors": 0,
+    "requests_per_second": 0.09,
+    "records_per_second_at_median": 978.76
+  },
+  "investigation": {
+    "requests": 25,
+    "concurrency": 1,
+    "median_ms": 1131.36,
+    "p95_ms": 1750.69,
+    "errors": 0,
+    "requests_per_second": 0.84
+  },
+  "limitations": "Fresh database, one merchant, simulated provider, no network latency, single local process. The benchmark raises the investigation quota to 60 requests per minute."
+}

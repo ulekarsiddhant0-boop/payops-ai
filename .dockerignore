@@ -3,8 +3,12 @@
 .local-tools
 .venv
 .data
+.coverage
+.ruff_cache
+htmlcov
 .env
 .env.*
+evaluations/hosted-results.json
 frontend/node_modules
 frontend/dist
 frontend/test-results

@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && mkdir /app/.data \
     && chown payops /app/.data
 COPY backend/ /app/backend/
+COPY evaluations/results.json evaluations/v2-results.json /app/evaluations/
 COPY --from=web /build/dist /app/frontend/dist
 USER payops
 EXPOSE 8000

@@ -3,8 +3,9 @@
 import hashlib
 import json
 import re
+from http.client import HTTPException
 from typing import Any
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -15,6 +16,10 @@ MAX_RESPONSE = 1024 * 1024
 
 class LedgerUnavailable(RuntimeError):
     """A transport or contract error occurred while fetching ledger evidence."""
+
+    def __init__(self, message: str, code: str = "upstream_unavailable"):
+        super().__init__(message)
+        self.code = code
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -58,6 +63,10 @@ class LedgerClient:
         self.timeout = timeout
         self.opener = build_opener(NoRedirect())
 
+    @property
+    def can_post(self) -> bool:
+        return bool(self.admin_token)
+
     def _request(
         self, path: str, *, body: dict | None = None, key: str = "", admin: bool = False,
         absent_ok: bool = False,
@@ -81,8 +90,9 @@ class LedgerClient:
             exc.close()
             if status == 404 and absent_ok:
                 return None
-            raise LedgerUnavailable(f"Ledger Engine returned HTTP {status}.") from None
-        except (URLError, TimeoutError, ValueError) as exc:
+            code = "upstream_unavailable" if status >= 500 or status in {408, 429} else "upstream_rejected"
+            raise LedgerUnavailable(f"Ledger Engine returned HTTP {status}.", code) from None
+        except (OSError, HTTPException, ValueError) as exc:
             raise LedgerUnavailable("Ledger Engine response was unavailable or invalid.") from exc
 
     def ready(self) -> bool:
@@ -92,7 +102,7 @@ class LedgerClient:
             return False
 
     def post(self, merchant: str, payment_id: str, amount_minor: int, currency: str) -> dict | None:
-        if not self.admin_token:
+        if not self.can_post:
             return None
         if type(amount_minor) is not int or not 0 < amount_minor < 2**63:
             raise ValueError("Ledger amount must be a positive signed 64-bit integer.")
@@ -115,10 +125,15 @@ class LedgerClient:
         try:
             reference = result["transfer"]["id"]
         except (TypeError, KeyError) as exc:
-            raise LedgerUnavailable("Ledger Engine deposit omitted the transfer reference.") from exc
+            raise LedgerUnavailable("Ledger Engine deposit omitted the transfer reference.", "invalid_journal") from exc
         observed = self.read(reference)
         if observed is None:
             raise LedgerUnavailable("Ledger Engine deposit did not return readable evidence.")
+        if (
+            observed["source_account"] != source or observed["destination_account"] != destination
+            or observed["currency"] != currency or observed["amount_minor"] != amount_minor
+        ):
+            raise LedgerUnavailable("Ledger Engine deposit evidence did not match its request.", "inconsistent_journal")
         return observed
 
     @staticmethod
@@ -133,30 +148,39 @@ class LedgerClient:
             return None
         try:
             currency = transfer["currency"]
+            amount = transfer["amount"]
+            source = self._id(transfer["source"])
+            destination = self._id(transfer["destination"])
             journal = self._id(transfer["ledger_transaction_id"])
-            if transfer["id"] != reference or transfer["state"] != "POSTED":
+            if (
+                transfer["id"] != reference or transfer["state"] != "POSTED" or source == destination
+                or not isinstance(currency, str) or re.fullmatch(r"[A-Z]{3}", currency) is None
+                or type(amount) is not int or amount <= 0
+            ):
                 raise ValueError("Unexpected ledger transfer state.")
             entries = []
-            for field in ("source", "destination"):
-                account = self._id(transfer[field])
+            for account in (source, destination):
                 history = self._request(f"/accounts/{account}/transactions?limit=20")
-                entries.extend(row for row in history if row["transaction_id"] == journal)
-            if not entries or any(
-                row["currency"] != currency
-                or type(row["amount"]) is not int
-                or row["amount"] <= 0
-                or row["side"] not in {"debit", "credit"}
-                for row in entries
-            ):
+                matches = [row for row in history if row["transaction_id"] == journal]
+                if len(matches) != 1 or (
+                    matches[0]["account_id"] != account or matches[0]["currency"] != currency
+                    or type(matches[0]["amount"]) is not int or matches[0]["amount"] != amount
+                ):
+                    raise ValueError("Incomplete ledger account history.")
+                entries.append(matches[0])
+            if {row["side"] for row in entries} != {"debit", "credit"}:
                 raise ValueError("Incomplete ledger journal evidence.")
             return {
                 "reference": reference,
                 "transaction_id": journal,
                 "source": self.mode,
                 "currency": currency,
+                "amount_minor": amount,
+                "source_account": source,
+                "destination_account": destination,
                 "debit_minor": sum(row["amount"] for row in entries if row["side"] == "debit"),
                 "credit_minor": sum(row["amount"] for row in entries if row["side"] == "credit"),
                 "observed_at": transfer["resolved_at"],
             }
         except (TypeError, KeyError, ValueError) as exc:
-            raise LedgerUnavailable("Ledger Engine returned incomplete transfer evidence.") from exc
+            raise LedgerUnavailable("Ledger Engine returned incomplete transfer evidence.", "invalid_journal") from exc

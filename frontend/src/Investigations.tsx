@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, ArrowRight, ArrowUpRight, Check, CircleHelp, ClipboardList, Clock3, FlaskConical, MessageSquare, Play, Sparkles, X } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Check, CircleHelp, ClipboardList, Clock3, FlaskConical, MessageSquare, Play, Sparkles, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { api, post, queryString, streamInvestigation } from './api'
-import type { AgentTool, Approval, AuditEvent, Investigation, InvestigationProgress, InvestigationRequest, Session } from './api'
-import { count, dateTime, money, shortId, textField, titleCase } from './format'
+import type { Approval, AuditEvent, Investigation, InvestigationProgress, InvestigationRequest, Session } from './api'
+import { count, dateTime, money, shortId, titleCase } from './format'
 import { PaymentReference } from './Financial'
+import { EvidencePanel, EvidenceReferences, ExecutionDetails, Hypotheses, InvestigationDecisions, InvestigationOutcome, LiveInvestigationTrace, ToolExecution } from './InvestigationTrace'
 import { Busy, Confirm, Drawer, Empty, ErrorState, Fields, JsonRecord, Loading, PageTitle, Panel, RecordLink, Status, Table, TextLink, useToast } from './ui'
 
 const suggestions = [
@@ -35,11 +36,11 @@ export function InvestigationsPage({ session }: { session: Session }) {
   return (
     <>
       <PageTitle title="Investigations" description="Investigate payment incidents with traceable evidence and reviewable recommendations.">
-        {runId && <Link className="button secondary" to="/investigations" onClick={() => setMode('create')}><Sparkles size={16} /> New investigation</Link>}
+        {runId && !session.read_only && <Link className="button secondary" to="/investigations" onClick={() => setMode('create')}><Sparkles size={16} /> New investigation</Link>}
       </PageTitle>
       <div className="workspace-grid">
         <div className="workspace-stack">
-          {(!runId || mode === 'follow-up') && <InvestigationForm
+          {!session.read_only && (!runId || mode === 'follow-up') && <InvestigationForm
             key={`${payment}:${question}:${mode}:${runId}`}
             initialPayment={payment || report.data?.payment_id || ''}
             initialQuestion={question}
@@ -47,9 +48,12 @@ export function InvestigationsPage({ session }: { session: Session }) {
             demoPayments={session.merchant === 'meridian'}
             onComplete={open}
           />}
+          {session.read_only && !runId && <Panel title="Saved investigations">
+            <Empty title="Read-only access" description="Select a saved investigation to review its decisions, evidence and proposed actions." />
+          </Panel>}
           {runId && report.isPending && <Loading label="Loading investigation report" />}
           {report.isError && <ErrorState error={report.error} retry={() => void report.refetch()} />}
-          {report.data && <InvestigationReport report={report.data} followUp={() => { setMode('follow-up'); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />}
+          {report.data && <InvestigationReport report={report.data} followUp={session.read_only ? undefined : () => { setMode('follow-up'); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />}
         </div>
         <Panel title="Investigation history" description="Merchant-scoped run history">
           {list.isPending && <Loading compact />}
@@ -58,7 +62,7 @@ export function InvestigationsPage({ session }: { session: Session }) {
             <button className={`history-row${runId === item.id ? ' current' : ''}`} key={item.id} onClick={() => open(item.id)}>
               <span><strong>{item.payment_id ?? shortId(item.id)}</strong><small>{item.question}</small><small>{dateTime(item.created_at)} UTC</small></span><Status value={item.status} />
             </button>
-          ))}</div> : list.data && <Empty title="No investigations yet" description="Start with a known sandbox incident or ask about reconciliation." />}
+          ))}</div> : list.data && <Empty title="No investigations yet" description={session.read_only ? 'Saved operator investigations will appear here.' : 'Start with a known sandbox incident or ask about reconciliation.'} />}
         </Panel>
       </div>
     </>
@@ -83,11 +87,6 @@ function InvestigationForm({ initialQuestion, initialPayment, priorId, demoPayme
     },
     onError: () => void queryClient.invalidateQueries({ queryKey: ['investigations'] }),
   })
-  const stepLabels = steps.map(step => {
-    const tool = typeof step.tool === 'string' ? step.tool : step.tool?.tool ?? step.tool?.name
-    const action = typeof tool === 'string' ? tool : textField(step.stage ?? step.status, 'Processing evidence')
-    return titleCase(action)
-  })
   function start(event: FormEvent) {
     event.preventDefault()
     if (!question.trim()) return
@@ -108,16 +107,13 @@ function InvestigationForm({ initialQuestion, initialPayment, priorId, demoPayme
         </div>}
         {run.isError && <ErrorState inline error={run.error} />}
         <button className="button primary align-start" type="submit" disabled={run.isPending || question.trim().length < 5}>{run.isPending ? <Busy label="Investigating…" /> : <><Sparkles size={16} /> Start investigation</>}</button>
-        {run.isPending && <div className="live-activity" role="status" aria-live="polite">
-          <strong><Activity size={16} /> Live execution</strong>
-          {stepLabels.length ? <ol>{stepLabels.map((step, index) => <li key={index}>{step}</li>)}</ol> : <p>Starting a scoped investigation…</p>}
-        </div>}
+        {run.isPending && <LiveInvestigationTrace steps={steps} />}
       </form>
     </Panel>
   )
 }
 
-function InvestigationReport({ report, followUp }: { report: Investigation; followUp: () => void }) {
+function InvestigationReport({ report, followUp }: { report: Investigation; followUp?: () => void }) {
   const { hash } = useLocation()
   const findings = report.findings ?? []
   const evidence = report.evidence ?? []
@@ -144,47 +140,36 @@ function InvestigationReport({ report, followUp }: { report: Investigation; foll
             ['Objective', report.objective ? titleCase(report.objective) : '—'],
             ['Started', `${dateTime(report.created_at)} UTC`],
             ['Completed', report.completed_at ? `${dateTime(report.completed_at)} UTC` : '—'],
+            ...(report.affected_transactions?.length ? [[
+              'Affected payments', <div className="inline-tags">{report.affected_transactions.map(id => <PaymentReference key={id} id={id} />)}</div>,
+            ] as const] : []),
+            ...(report.settlement_id ? [[
+              'Settlement', <RecordLink to={`/settlements${queryString({ settlement: report.settlement_id })}`} id={report.settlement_id} />,
+            ] as const] : []),
           ]} />
+          <InvestigationOutcome report={report} />
+          <ExecutionDetails report={report} />
           <div className="row-actions">
-            <button className="button secondary" onClick={followUp}><MessageSquare size={16} /> Ask a follow-up</button>
+            {followUp && <button className="button secondary" onClick={followUp}><MessageSquare size={16} /> Ask a follow-up</button>}
             {report.approval_id && <Link className="button primary" to={`/approvals?approval=${encodeURIComponent(report.approval_id)}`}>Review proposed action <ArrowRight size={16} /></Link>}
           </div>
         </div>
       </Panel>
+      <InvestigationDecisions decisions={report.decisions ?? []} />
       <Panel title="Findings" description="Verified and uncertain conclusions with record citations.">
         {findings.length ? <div className="finding-list">{findings.map((finding, index) => (
           <article className="finding" key={`${finding.code}-${index}`}>
             <div><strong>{titleCase(finding.code)}</strong><Status value={finding.status} /></div>
             <p>{finding.statement}</p>
-            <div className="inline-tags">{finding.evidence_ids.map(id => <a className="evidence-tag mono" href={`#evidence-${id}`} key={id} onClick={() => {
-              const record = document.getElementById(`evidence-${id}`)
-              if (record instanceof HTMLDetailsElement) record.open = true
-            }}>{id}</a>)}</div>
+            <EvidenceReferences ids={finding.evidence_ids} />
           </article>
         ))}</div> : <Empty title="No verified findings" description="Review the retrieved records and execution activity below." />}
       </Panel>
-      <Panel title="Retrieved evidence" description={`${count(evidence.length)} cited source records`}>
-        {evidence.length ? <div className="evidence-details">{evidence.map(item => (
-          <details id={`evidence-${item.id}`} key={item.id}>
-            <summary><span className="mono">{item.id}</span> {titleCase(item.tool)} <span>{item.record_id ?? ''}</span></summary>
-            <JsonRecord data={item.data} />
-          </details>
-        ))}</div> : <Empty title="No evidence retrieved" description="Sources appear here after a tool returns a scoped record." />}
-      </Panel>
-      <Panel title="Tool execution" description="A trace of recorded steps, outcomes and latency."><ToolTable tools={tools} /></Panel>
+      <Hypotheses hypotheses={report.hypotheses ?? []} />
+      <EvidencePanel evidence={evidence} />
+      <ToolExecution tools={tools} evidence={evidence} />
     </>
   )
-}
-
-function ToolTable({ tools }: { tools: AgentTool[] }) {
-  return tools.length ? (
-    <Table headers={['Tool', 'Status', 'Attempt', 'Latency', 'Error']}>
-      {tools.map((tool, index) => (
-        <tr key={`${tool.tool}-${index}`}><td className="mono">{tool.tool}</td><td><Status value={tool.status} /></td>
-          <td>{tool.attempt}</td><td>{tool.duration_ms} ms</td><td>{tool.error ?? '—'}</td></tr>
-      ))}
-    </Table>
-  ) : <Empty title="No tool calls recorded" description="The run trace appears when tools execute." />
 }
 
 export function ApprovalsPage({ session }: { session: Session }) {
@@ -203,7 +188,7 @@ export function ApprovalsPage({ session }: { session: Session }) {
   const approval = detail.data
   const pending = list.data?.filter(item => item.status === 'pending').length ?? 0
   const records = list.data?.filter(item => !status || (status === 'history' ? item.status !== 'pending' : item.status === status))
-  const canDecide = session.role === 'approver' || session.role === 'admin'
+  const canDecide = !session.read_only && (session.role === 'approver' || session.role === 'admin')
   const act = useMutation({
     mutationFn: ({ id, operation }: { id: string; operation: 'approve' | 'reject' | 'execute' }) => operation === 'execute'
       ? post<Approval>(`/approvals/${encodeURIComponent(id)}/execute`)
@@ -262,7 +247,7 @@ export function ApprovalsPage({ session }: { session: Session }) {
               <TextLink to={`/audit?entity=${approval.id}`}>Audit events</TextLink>
             </div>
           </div>
-          {!canDecide && ['pending', 'approved'].includes(approval.status) && <div className="info-note"><CircleHelp size={17} /> Close these details and switch to Approver from the demo access menu to review this proposal.</div>}
+          {!canDecide && ['pending', 'approved'].includes(approval.status) && <div className="info-note"><CircleHelp size={17} /> {session.read_only ? 'The hosted demo displays recorded approval status.' : 'Close these details and switch to Approver from the demo access menu to review this proposal.'}</div>}
           {canDecide && approval.status === 'pending' && <div className="row-actions">
             <button className="button secondary" onClick={() => { act.reset(); setConfirmation('reject') }}><X size={16} /> Reject</button>
             <button className="button primary" onClick={() => { act.reset(); setConfirmation('approve') }}><Check size={16} /> Approve</button>

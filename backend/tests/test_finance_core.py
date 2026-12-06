@@ -1,6 +1,7 @@
 ﻿from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 import os
+from threading import Lock
 from uuid import uuid4
 
 import pytest
@@ -10,6 +11,7 @@ from app.db import Database
 from app.domain import PAYMENT_TRANSITIONS, SETTLEMENT_TRANSITIONS, transition
 from app.finance import Finance, FinanceError
 from app.ledger import LedgerUnavailable
+from app.ledger_linkage import LedgerRecovery
 from app.workflow_store import list_audit
 
 ANCHOR = datetime(2026, 10, 10, 12, tzinfo=UTC)
@@ -312,21 +314,28 @@ class ControlledLedger:
 
     def __init__(self):
         self.connected = False
-        self.record = None
+        self.records = {}
+        self.lock = Lock()
+        self.lose_response = False
 
     def post(self, merchant, payment_id, amount_minor, currency):
         if not self.connected:
             raise LedgerUnavailable("Simulated transport failure")
-        self.record = {
-            "reference": "ext-transfer", "transaction_id": "ext-journal",
-            "source": self.mode, "currency": currency, "debit_minor": amount_minor, "credit_minor": amount_minor,
-        }
-        return self.record
+        reference = f"ext-transfer-{merchant}-{payment_id}-{amount_minor}-{currency}"
+        with self.lock:
+            record = self.records.setdefault(reference, {
+                "reference": reference, "transaction_id": f"journal-{reference}",
+                "source": self.mode, "currency": currency, "debit_minor": amount_minor, "credit_minor": amount_minor,
+            })
+            if self.lose_response:
+                self.lose_response = False
+                raise LedgerUnavailable("Response lost after a committed upstream journal")
+        return record
 
     def read(self, reference):
         if not self.connected:
             raise LedgerUnavailable("Simulated transport failure")
-        return self.record if reference == "ext-transfer" else None
+        return self.records.get(reference)
 
 
 def test_configured_unlinked_ledger_is_explicit_until_recovered(finance):
@@ -335,6 +344,7 @@ def test_configured_unlinked_ledger_is_explicit_until_recovered(finance):
     assert configured.ensure_ledger_demo(DEMO) is False
     coverage = configured.ledger_coverage(DEMO)
     assert coverage["sample_status"] == "unlinked"
+    assert coverage["sample_reference"] is None
     assert "debit_minor" not in configured.payment(DEMO, "PAY-1043")["ledger"]
     run = configured.reconcile(DEMO, payment_id="PAY-1043")
     assert {issue["kind"] for issue in run["discrepancies"]} == {"ledger_unavailable", "delayed_settlement"}
@@ -355,12 +365,136 @@ def test_outage_never_uses_stored_external_proof_for_retry(finance):
     client.connected = False
     proof = configured.payment(DEMO, "PAY-1043")["ledger"]
     assert proof["availability"] == "unavailable"
+    assert proof["provenance"] == "upstream_unavailable"
+    assert proof["cached_observation"]["provenance"] == "cached_upstream"
+    assert "debit_minor" not in proof["cached_observation"]
     assert "debit_minor" not in proof
     assert finance.payment(DEMO, "PAY-1043")["ledger"]["availability"] == "unavailable"
     with pytest.raises(FinanceError) as caught, finance.db.transaction() as tx:
         configured.retry_settlement(tx, DEMO, "STL-1043")
     assert caught.value.code == "ledger_unavailable"
     assert configured.settlement(DEMO, "STL-1043")["status"] == "delayed"
+
+
+def test_go_coverage_is_bounded_per_merchant_and_excludes_inconsistent_fixtures(finance):
+    client = ControlledLedger()
+    client.connected = True
+    configured = Finance(finance.db, client)
+    for merchant in ("north", "south"):
+        configured.seed(merchant, 60, as_of=ANCHOR)
+        coverage = configured.ledger_coverage(merchant)
+        assert coverage["target_count"] == coverage["linked_upstream"] == 24
+        assert coverage["synthetic_count"] > 0 and coverage["pending_count"] == 0
+        assert coverage["sample_status"] == "verified"
+        proof = configured.payment(merchant, "PAY-1047")["ledger"]
+        assert proof["provenance"] == "synthetic_fixture"
+        assert proof["debit_minor"] != proof["credit_minor"]
+    assert len(client.records) == 48
+    assert configured.payment("north", "PAY-1043")["ledger_ref"] != configured.payment("south", "PAY-1043")["ledger_ref"]
+
+
+def test_linkage_recovers_after_lost_upstream_response_and_restarted_database(finance):
+    tenant = "lost-response"
+    finance.seed(tenant, 2, as_of=ANCHOR)
+    client = ControlledLedger()
+    client.connected = client.lose_response = True
+    configured = Finance(finance.db, client)
+    first = configured.recover_ledger(tenant, limit=1)
+    assert (first["linked"], first["pending_count"], first["recent_status"]) == (0, 1, "upstream_unavailable")
+    assert len(client.records) == 1
+    restarted = Finance(Database(finance.db.location), client)
+    second = restarted.recover_ledger(tenant, limit=1)
+    assert (second["linked"], second["pending_count"], second["recent_status"]) == (1, 0, "linked")
+    assert len(client.records) == 1
+    assert restarted.payment(tenant, "PAY-1043")["ledger"]["provenance"] == "actual_upstream"
+
+
+def test_linkage_recovers_if_local_transaction_fails_after_successful_post(finance, monkeypatch):
+    tenant = "link-failure"
+    finance.seed(tenant, 2, as_of=ANCHOR)
+    client = ControlledLedger()
+    client.connected = True
+    configured = Finance(finance.db, client)
+    with monkeypatch.context() as patch:
+        def crash_before_link(self, row, receipt, actor):
+            raise RuntimeError("application exited before committing linkage")
+
+        patch.setattr(LedgerRecovery, "_finish", crash_before_link)
+        with pytest.raises(RuntimeError, match="before committing"):
+            configured.recover_ledger(tenant, limit=1)
+    assert len(client.records) == 1
+    assert configured.ledger_coverage(tenant)["pending_count"] == 1
+    assert Finance(Database(finance.db.location), client).recover_ledger(tenant, limit=1)["linked"] == 1
+    assert len(client.records) == 1
+
+
+def test_concurrent_linkage_commits_one_application_link_for_replayed_post(finance):
+    tenant = "concurrent-link"
+    finance.seed(tenant, 2, as_of=ANCHOR)
+    client = ControlledLedger()
+    client.connected = True
+    configured = Finance(finance.db, client)
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        results = list(workers.map(lambda _: configured.recover_ledger(tenant, limit=1), range(4)))
+    assert sum(res["linked"] for res in results) == 1
+    assert len(client.records) == 1
+    assert sum(row["event"] == "ledger.proof_linked" for row in list_audit(finance.db, tenant)) == 1
+
+
+def test_missing_local_link_replays_but_missing_upstream_record_fails_closed(finance):
+    tenant = "missing-link"
+    finance.seed(tenant, 2, as_of=ANCHOR)
+    client = ControlledLedger()
+    client.connected = True
+    configured = Finance(finance.db, client)
+    assert configured.recover_ledger(tenant)["linked"] == 1
+    reference = configured.payment(tenant, "PAY-1043")["ledger_ref"]
+    with finance.db.transaction() as tx:
+        tx.execute("UPDATE payments SET ledger_ref=NULL WHERE merchant_id=? AND id='PAY-1043'", (tenant,))
+    assert configured.payment(tenant, "PAY-1043")["ledger"]["availability"] == "unlinked"
+    assert configured.recover_ledger(tenant)["linked"] == 1
+    assert configured.payment(tenant, "PAY-1043")["ledger_ref"] == reference
+    assert len(client.records) == 1
+    client.records.clear()
+    missing = configured.payment(tenant, "PAY-1043")["ledger"]
+    assert missing["availability"] == "not_found" and missing["provenance"] == "upstream_unavailable"
+    assert {row["kind"] for row in configured.reconcile(tenant, payment_id="PAY-1043")["discrepancies"]} == {
+        "delayed_settlement", "missing_ledger",
+    }
+
+
+def test_postgres_recovers_committed_proof_after_http_failure():
+    if not (dsn := os.getenv("PAYOPS_TEST_POSTGRES")):
+        pytest.skip("PAYOPS_TEST_POSTGRES is required")
+    tenant = f"test_{uuid4().hex}"
+    db = Database(dsn)
+    reopened = Database(dsn)
+    client = ControlledLedger()
+    client.connected = client.lose_response = True
+    try:
+        db.initialize()
+        Finance(db).seed(tenant, 2, as_of=ANCHOR)
+        assert Finance(db, client).recover_ledger(tenant)["pending_count"] == 1
+        recovered = Finance(reopened, client)
+        assert recovered.recover_ledger(tenant)["linked_upstream"] == 1
+        assert recovered.payment(tenant, "PAY-1043")["ledger"]["provenance"] == "actual_upstream"
+        assert len(client.records) == 1
+    finally:
+        reopened.close()
+        db.close()
+
+
+def test_failed_settlement_retry_removes_only_current_discrepancy(finance):
+    incident = finance.inject(DEMO, "failed_settlement", seed=16)
+    payment_id, settlement_id = incident["payment_id"], incident["settlement_id"]
+    before = finance.reconcile(DEMO, payment_id=payment_id)
+    assert [row["kind"] for row in before["discrepancies"]] == ["failed_settlement"]
+    with finance.db.transaction() as tx, pytest.raises(FinanceError, match="no longer eligible"):
+        finance.retry_settlement(tx, DEMO, settlement_id, expected_status="delayed")
+    with finance.db.transaction() as tx:
+        assert finance.retry_settlement(tx, DEMO, settlement_id, expected_status="failed")["status"] == "settled"
+    assert finance.reconcile(DEMO, payment_id=payment_id)["matched"] == 1
+    assert finance.run(DEMO, before["id"])["discrepancy_count"] == 1
 
 
 def test_actor_writes_audit_without_untrusted_webhook_metadata(finance):

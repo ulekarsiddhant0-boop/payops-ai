@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from random import Random
 from uuid import uuid4
@@ -21,15 +22,23 @@ from .domain import (
     transition,
     utc_now,
 )
-from .reconciliation import calculate_run, discrepancy_rows, load_run, normalize_filters, unpack_run
+from .ledger import LedgerUnavailable
+from .ledger_linkage import DEMO_LEDGER_PAYMENT, LEDGER_PROOF_TARGET, LedgerRecovery, coverage_counts, prepare_linkage
+from .reconciliation import calculate_run, discrepancy_rows, load_run, normalize_filters, payment_scope, unpack_run
 from .simulation import RESET_TABLES, SCENARIO_ALIASES, SCENARIOS, add_payment, create_merchant, inject_scenario, seed_payments
 from .workflow_store import append_audit
 
 log = logging.getLogger(__name__)
 SETTLEMENT_STATES = tuple(SETTLEMENT_TRANSITIONS)
 PAYMENT_STATES = tuple(PAYMENT_TRANSITIONS)
-DEMO_LEDGER_PAYMENT = "PAY-1043"
-DEMO_LEDGER_REFERENCE = "LED-1043"
+LEDGER_OBSERVATION = """SELECT p.merchant_id,p.id AS payment_id,p.ledger_ref AS payment_reference,
+    l.reference,l.transaction_id,l.source,l.currency,
+    l.debit_minor,l.credit_minor,l.observed_at,i.intent_id,i.status AS link_status,i.upstream_reference,i.linked_at
+    FROM payments p LEFT JOIN ledger_observations l
+    ON l.merchant_id=p.merchant_id AND l.reference=p.ledger_ref AND l.payment_id=p.id
+    LEFT JOIN ledger_link_intents i ON i.merchant_id=p.merchant_id AND i.payment_id=p.id"""
+LEDGER_FIELDS = ("merchant_id", "payment_id", "reference", "transaction_id", "source", "currency",
+                 "debit_minor", "credit_minor", "observed_at")
 PAYMENT_SORTS = {
     "newest": "created_at DESC, id DESC", "oldest": "created_at, id",
     "amount_desc": "amount_minor DESC, id DESC", "amount_asc": "amount_minor, id",
@@ -76,24 +85,41 @@ def _ledger_mode(ledger) -> str:
     return getattr(ledger, "mode", "simulated")
 
 
+def _ledger_key(row: dict) -> tuple:
+    return row["payment_id"], row["payment_reference"], row["intent_id"], row["link_status"]
+
+
 def _unavailable(row: dict, availability: str) -> dict:
-    return {
-        "merchant_id": row["merchant_id"], "reference": row["reference"], "payment_id": row["payment_id"],
-        "source": "ledger_engine", "availability": availability,
+    result = {
+        "merchant_id": row["merchant_id"], "reference": row["upstream_reference"],
+        "payment_id": row["payment_id"], "source": "ledger_engine", "availability": availability,
+        "provenance": "upstream_unavailable",
     }
+    if row["source"] == "ledger_engine":
+        last_verified = row["linked_at"] or row["observed_at"]
+        result["reference"] = row["reference"]
+        result["last_verified_at"] = last_verified
+        result["cached_observation"] = {
+            "reference": row["reference"], "transaction_id": row["transaction_id"],
+            "last_verified_at": last_verified, "provenance": "cached_upstream",
+        }
+    return result
 
 
 def _live_ledger(ledger, row: dict | None) -> dict | None:
-    if row is None:
-        return row
+    if row is None or (row["reference"] is None and row["intent_id"] is None):
+        return None
     mode = _ledger_mode(ledger)
+    fields = {key: row[key] for key in LEDGER_FIELDS}
+    if row["intent_id"] is not None and (
+        row["link_status"] != "linked" or row["source"] != "ledger_engine"
+        or row["reference"] != row["upstream_reference"]
+    ):
+        return _unavailable(row, "unlinked")
     if row["source"] == "simulation":
-        if row["reference"] == DEMO_LEDGER_REFERENCE and mode == "ledger_engine":
-            return _unavailable(row, "unlinked")
-        return row
+        return {**fields, "provenance": "synthetic_fixture"}
     if mode != "ledger_engine":
         return _unavailable(row, "unavailable")
-    from .ledger import LedgerUnavailable
 
     try:
         observation = ledger.read(row["reference"])
@@ -101,8 +127,11 @@ def _live_ledger(ledger, row: dict | None) -> dict | None:
         log.warning("ledger_observation_unavailable", extra={"merchant_id": row["merchant_id"]})
         return _unavailable(row, "unavailable")
     if observation is None:
-        return None
-    return {**row, **observation, "availability": "verified"}
+        return _unavailable(row, "not_found")
+    if observation["transaction_id"] != row["transaction_id"]:
+        return _unavailable(row, "unavailable")
+    return {**fields, **observation, "availability": "verified", "provenance": "actual_upstream",
+            "last_verified_at": iso(utc_now())}
 
 
 class Finance:
@@ -133,9 +162,9 @@ class Finance:
                     for table in RESET_TABLES:
                         conn.execute(f"DELETE FROM {table} WHERE merchant_id=?", (merchant,))
                 seed_payments(conn, merchant, count, seed, when)
-                sample = self._ledger_candidates(conn, merchant)
-                live = {row["reference"]: _live_ledger(self.ledger, row) for row in sample}
-                calculate_run(conn, merchant, {}, when, live)
+                if _ledger_mode(self.ledger) == "ledger_engine":
+                    prepare_linkage(conn, merchant)
+                calculate_run(conn, merchant, {}, when, {})
                 result = {"merchant_id": merchant, "payments_count": count, "count": count, "seed": seed, "created": True}
             if actor:
                 append_audit(conn, merchant, "simulation.seeded", "merchant", merchant, actor,
@@ -144,57 +173,46 @@ class Finance:
             self.reconcile(merchant)
         return result
 
-    def _ledger_candidates(self, conn: Connection, merchant: str) -> list[dict]:
+    def _ledger_candidates(self, conn: Connection, merchant: str, filters: dict | None = None) -> list[dict]:
+        scope, params = payment_scope(merchant, filters or {})
         return _rows(
-            conn, """SELECT l.* FROM ledger_observations l JOIN payments p
-            ON l.merchant_id=p.merchant_id AND l.payment_id=p.id AND l.reference=p.ledger_ref
-            WHERE l.merchant_id=? AND (l.source='ledger_engine' OR l.reference=?)""",
-            (merchant, DEMO_LEDGER_REFERENCE),
+            conn,
+            f"WITH scoped AS ({scope}) {LEDGER_OBSERVATION} JOIN scoped s ON s.merchant_id=p.merchant_id AND s.id=p.id "
+            "WHERE l.source='ledger_engine' OR i.intent_id IS NOT NULL",
+            params,
         )
 
+    def _ledger_observation(self, conn: Connection, merchant: str, payment_id: str) -> dict | None:
+        return found(conn.execute(
+            f"{LEDGER_OBSERVATION} WHERE p.merchant_id=? AND p.id=?", (merchant, payment_id),
+        ).fetchone())
+
     def ledger_coverage(self, merchant: str) -> dict:
-        payment = self.payment(merchant, DEMO_LEDGER_PAYMENT)
-        observation = payment["ledger"] if payment else None
-        source = observation["source"] if observation else ("ledger_engine" if payment and payment["ledger_ref"] else None)
-        status = observation.get("availability", "simulated") if observation else "missing"
+        with self.db.connect() as conn:
+            sample = self._ledger_observation(conn, merchant, DEMO_LEDGER_PAYMENT)
+            totals = coverage_counts(conn, merchant)
+        observation = _live_ledger(self.ledger, sample)
         return {
-            "mode": _ledger_mode(self.ledger), "sample_payment_id": DEMO_LEDGER_PAYMENT if payment else None,
-            "sample_source": source, "sample_reference": payment["ledger_ref"] if payment else None,
-            "sample_status": status,
+            **totals, "mode": _ledger_mode(self.ledger), "sample_payment_id": DEMO_LEDGER_PAYMENT if sample else None,
+            "sample_source": observation["source"] if observation else None,
+            "sample_reference": observation["reference"] if observation else None,
+            "sample_status": observation.get("availability", "simulated") if observation else "missing",
         }
 
     def ensure_ledger_demo(self, merchant: str) -> bool:
-        if _ledger_mode(self.ledger) != "ledger_engine":
-            return False
-        from .ledger import LedgerUnavailable
+        if _ledger_mode(self.ledger) == "ledger_engine":
+            return LedgerRecovery(self.db, self.ledger).run(merchant, LEDGER_PROOF_TARGET, "system")["linked"] > 0
+        return False
 
-        with self.db.connect() as conn:
-            payment = _payment(conn, merchant, DEMO_LEDGER_PAYMENT)
-        if payment is None or payment["ledger_ref"] != DEMO_LEDGER_REFERENCE:
-            return False
-        try:
-            posted = self.ledger.post(merchant, payment["id"], payment["amount_minor"], payment["currency"])
-        except LedgerUnavailable:
-            log.warning("ledger_demo_post_unavailable", extra={"merchant_id": merchant})
-            return False
-        if posted is None:
-            return False
-        with self.db.transaction() as conn:
-            latest = _payment(conn, merchant, payment["id"])
-            if latest is None or latest["ledger_ref"] != payment["ledger_ref"] or latest["amount_minor"] != payment["amount_minor"]:
-                return False
-            conn.execute(
-                """INSERT INTO ledger_observations
-                (merchant_id,reference,payment_id,transaction_id,source,currency,debit_minor,credit_minor,observed_at)
-                VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (merchant_id,reference) DO NOTHING""",
-                (merchant, str(posted["reference"]), payment["id"], str(posted["transaction_id"]), "ledger_engine",
-                 posted["currency"], posted["debit_minor"], posted["credit_minor"], iso(utc_now())),
-            )
-            conn.execute("UPDATE payments SET ledger_ref=? WHERE merchant_id=? AND id=?",
-                         (str(posted["reference"]), merchant, payment["id"]))
-            append_audit(conn, merchant, "ledger.proof_linked", "payment", payment["id"], "system",
-                         {"reference": str(posted["reference"])})
-        return True
+    def recover_ledger(self, merchant: str, *, actor: str | None = None, limit: int = LEDGER_PROOF_TARGET) -> dict:
+        if not 1 <= limit <= LEDGER_PROOF_TARGET:
+            raise FinanceError("invalid_limit", f"Ledger recovery limit must be 1–{LEDGER_PROOF_TARGET}")
+        counts = {"attempted": 0, "linked": 0}
+        if _ledger_mode(self.ledger) == "ledger_engine":
+            counts = LedgerRecovery(self.db, self.ledger).run(merchant, limit, actor or "system")
+        if counts["linked"]:
+            self.reconcile(merchant, actor=actor)
+        return {**self.ledger_coverage(merchant), **counts}
 
     def payments(self, merchant: str, *, q: str | None = None, status: str | None = None, method: str | None = None,
                  limit: int = 25, offset: int = 0, sort: str = "newest") -> dict:
@@ -235,9 +253,7 @@ class Finance:
                 payment[name] = _rows(conn, f"SELECT * FROM {table} WHERE merchant_id=? AND payment_id=? ORDER BY {order}", params)
             for row in payment["events"]:
                 row["metadata"] = json.loads(row["metadata"])
-            ledger_row = found(conn.execute(
-                "SELECT * FROM ledger_observations WHERE merchant_id=? AND reference=?", (merchant, payment["ledger_ref"]),
-            ).fetchone())
+            ledger_row = self._ledger_observation(conn, merchant, payment_id)
         payment["ledger"] = _live_ledger(self.ledger, ledger_row)
         return payment
 
@@ -266,8 +282,12 @@ class Finance:
         filters = normalize_filters(raw_filters)
         with self.db.connect() as conn:
             _require(found(conn.execute("SELECT id FROM merchants WHERE id=?", (merchant,)).fetchone()), "merchant")
-            upstream = self._ledger_candidates(conn, merchant)
-        live = {row["reference"]: _live_ledger(self.ledger, row) for row in upstream}
+            upstream = self._ledger_candidates(conn, merchant, filters) if _ledger_mode(self.ledger) == "ledger_engine" else []
+        live = {}
+        if upstream:
+            with ThreadPoolExecutor(max_workers=6) as workers:
+                evidence = workers.map(lambda row: _live_ledger(self.ledger, row), upstream)
+                live = {_ledger_key(row): item for row, item in zip(upstream, evidence, strict=True)}
         with self.db.transaction() as conn:
             run = calculate_run(conn, merchant, filters, utc_now(), live)
             if actor:
@@ -502,11 +522,9 @@ class Finance:
         if len(provider) != 1 or any(provider[0][field] != payment[field]
                                      for field in ("amount_minor", "currency", "status", "refunded_minor")):
             raise FinanceError("stale_precondition", "The current provider payment disagrees with the captured payment", 409)
-        ledger_row = found(tx.execute(
-            "SELECT * FROM ledger_observations WHERE merchant_id=? AND reference=?", (merchant, payment["ledger_ref"]),
-        ).fetchone())
+        ledger_row = self._ledger_observation(tx, merchant, payment["id"])
         verified = _live_ledger(self.ledger, ledger_row)
-        if verified is None or verified.get("availability") in {"unavailable", "unlinked"}:
+        if verified is None or verified["provenance"] == "upstream_unavailable":
             raise FinanceError("ledger_unavailable", "Current settlement execution requires verified ledger evidence", 503)
         if (verified["currency"], verified["debit_minor"], verified["credit_minor"]) != (
             payment["currency"], payment["amount_minor"], payment["amount_minor"]

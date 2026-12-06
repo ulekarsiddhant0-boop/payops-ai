@@ -1,5 +1,7 @@
 # Delivery and verification
 
+This page records the V1 publication checks. Follow the [V2 upgrade and verification](V2_UPGRADE_PLAN.md) for the adaptive investigation release.
+
 PayOps AI implements the seeded settlement and failed-payment workflows inside this repository. The Windows review setup uses SQLite and a deterministic provider. PostgreSQL is implemented and exercised independently. The application uses synthetic data in both configurations.
 
 ## Implementation checklist

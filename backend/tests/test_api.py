@@ -2,11 +2,15 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from http.client import RemoteDisconnected
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.db import Database
+from app.finance import Finance
 from app.ledger import LedgerClient, LedgerUnavailable
 from app.main import create_app
 
@@ -206,15 +210,53 @@ def test_live_go_ledger_balanced_observations_and_concurrent_replay(real_ledger)
 
 
 def test_application_completes_settlement_journey_with_real_ledger_evidence(tmp_path, real_ledger):
-    with TestClient(create_app(Settings(database_url=str(tmp_path / "live.sqlite3"), seed_count=12),
+    with TestClient(create_app(Settings(database_url=str(tmp_path / "live.sqlite3"), seed_count=60),
                                ledger=real_ledger)) as client:
         sign_in(client)
+        coverage = client.get("/api/system").json()["ledger"]["coverage"]
+        assert coverage["target_count"] == coverage["linked_upstream"] == 24
+        assert coverage["synthetic_count"] > 0 and coverage["pending_count"] == 0
+        fixture = client.get("/api/payments/PAY-1047").json()["ledger"]
+        assert fixture["provenance"] == "synthetic_fixture" and fixture["debit_minor"] != fixture["credit_minor"]
         payment = client.get("/api/payments/PAY-1043").json()
         evidence = payment["ledger"]
-        assert evidence["source"] == "ledger_engine"
+        assert evidence["source"] == "ledger_engine" and evidence["provenance"] == "actual_upstream"
         assert evidence["debit_minor"] == evidence["credit_minor"] == payment["amount_minor"]
         assert evidence["reference"] == payment["ledger_ref"]
         report = verify_settlement_journey(client)
         ledger_observation = next(row for row in report["evidence"] if row["tool"] == "get_ledger_transaction")
         assert ledger_observation["data"]["rows"][0]["transaction_id"] == evidence["transaction_id"]
         assert ledger_observation["data"]["rows"][0]["source"] == "ledger_engine"
+
+
+def test_application_recovers_lost_committed_go_response(tmp_path, real_ledger, monkeypatch):
+    tenant = f"recovery-{uuid4().hex}"
+    path = tmp_path / "recovery.sqlite3"
+    db = Database(path)
+    db.initialize()
+    Finance(db).seed(tenant, 2)
+    open_request = real_ledger.opener.open
+    committed = []
+
+    def lose_first_deposit_response(request, *args, **kwargs):
+        response = open_request(request, *args, **kwargs)
+        if request.selector == "/deposits" and not committed:
+            with response:
+                committed.append(json.load(response)["transfer"]["id"])
+            raise RemoteDisconnected("Lost the committed deposit response")
+        return response
+
+    monkeypatch.setattr(real_ledger.opener, "open", lose_first_deposit_response)
+    first = Finance(db, real_ledger).recover_ledger(tenant, limit=1)
+    assert (first["linked"], first["pending_count"], first["recent_status"]) == (0, 1, "upstream_unavailable")
+    upstream = real_ledger.read(committed[0])
+    assert upstream is not None
+    db.close()
+
+    restarted = Finance(Database(path), real_ledger)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(lambda _: restarted.recover_ledger(tenant, limit=1), range(2)))
+    assert sum(result["linked"] for result in results) == 1
+    assert restarted.ledger_coverage(tenant)["pending_count"] == 0
+    evidence = restarted.payment(tenant, "PAY-1043")["ledger"]
+    assert evidence["reference"] == committed[0] and evidence["transaction_id"] == upstream["transaction_id"]

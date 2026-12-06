@@ -53,6 +53,7 @@ export default defineConfig({
       PAYOPS_AI_PROVIDER: 'simulated',
       PAYOPS_AUTO_SEED: 'true',
       PAYOPS_DEMO_LOGIN: 'true',
+      PAYOPS_ACCESS_MODE: 'local',
       PAYOPS_SECURE_COOKIE: 'false',
       PAYOPS_PUBLIC_ORIGIN: '',
       LEDGER_URL: '',

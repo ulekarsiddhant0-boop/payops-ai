@@ -47,13 +47,13 @@ The pinned checkout implements positive signed 64-bit amounts, account kinds and
 | `GET /transfers/{id}` | Read the posted transfer state and journal reference |
 | `GET /accounts/{id}/transactions?limit=20` | Read actual debit and credit rows and tally their minor units |
 
-The integration creates the real upstream proof for the seeded settlement case when provisioning is configured. Other seeded journal records are labeled synthetic fixtures. A network outage and an upstream 404 are separate outcomes. There is no database-side join to the upstream schema. A timestamp and source travel with a ledger observation.
+The integration links up to 24 eligible captures per merchant when provisioning is configured. It prioritizes `PAY-1043`. Other seeded journal records are labeled synthetic fixtures. A network outage and an upstream 404 are separate outcomes. Live reads, cached identity, and availability carry their own provenance. The application accesses the upstream database through the service API.
 
-The adapter accepts a dedicated base URL. Its authorization tokens stay server-side. Upstream credentials come in separate read and provisioning roles. Provisioning calls are idempotent and occur outside PayOps transactions, so replay can recover an application link lost between the two systems. Changing the seed may leave historical proof postings in the dedicated upstream database.
+The adapter accepts a dedicated base URL. Its authorization tokens stay server-side. Upstream credentials come in separate read and provisioning roles. PayOps persists each intent before posting. The stable upstream key lets recovery replay a request after either service loses a response. PayOps commits the verified attachment and audit event together. Changing the seed may leave historical proof postings in the dedicated upstream database. [Ledger recovery decision](decisions/005-ledger-recovery.md)
 
 ## Investigation and execution
 
-The bounded workflow classifies the objective, collects typed read-only evidence, inspects gaps, selects more reads, generates findings from verified business facts, and records a structured report. Hosted providers can suggest allowed tool choices or rank validated findings. They receive a minimized projection of evidence, and the application validates decisions against the tool allowlist. Trace data shows rule and tool activity, timing, error codes, and evidence identifiers.
+The bounded workflow classifies the objective and reevaluates allowed actions after each observation. Decisions use typed, merchant-scoped tools and respect step, elapsed-time, duplicate-call, and provider budgets. Optional model providers receive a minimized projection of evidence and can select from validated choices. A deterministic fallback can continue when a provider fails. The public trace records decisions, supporting and contradictory evidence, tool failures, and the termination reason.
 
 The API provides synchronous investigations and a streaming endpoint. Live tool updates expose only public progression and tool events. Report state, approval state and completion details persist even when a reviewer leaves the browser page.
 
@@ -71,4 +71,4 @@ PostgreSQL uses a bounded pool of two to six reusable connections. The applicati
 | Bounded Python workflow | A small workflow provides typed, observable stages and failure handling without additional orchestration infrastructure. |
 | Interpretable anomaly thresholds | Operators can inspect the observed rate, baseline, and threshold before acting. Synthetic seed patterns limit calibration. |
 | PostgreSQL plus SQLite demo | Deployment supports PostgreSQL. SQLite lowers review setup cost but serializes writers and provides different performance characteristics. |
-| Signed demo sessions | Reviewers can try role separation without credentials. Identity and workspace membership require an identity provider for any shared deployment. |
+| Signed demo sessions | Local reviewers can try role separation without credentials. A shared synthetic preview uses a fixed Meridian viewer whose API requests are read-only. Non-synthetic access requires authenticated workspace membership. |

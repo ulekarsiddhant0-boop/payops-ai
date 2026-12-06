@@ -60,9 +60,13 @@ export function Panel({ title, description, action, className = '', children }: 
 const statusTones: Record<string, string> = {
   captured: 'positive', settled: 'positive', completed: 'positive', succeeded: 'positive', success: 'positive',
   executed: 'positive', approved: 'positive', confirmed: 'positive', matched: 'positive', ok: 'positive',
+  ready: 'positive',
   failed: 'danger', rejected: 'danger', critical: 'danger', high: 'danger', error: 'danger',
+  contradicted: 'danger', unavailable: 'danger', timeout: 'danger',
   delayed: 'warning', pending: 'warning', medium: 'warning', probable: 'warning', partial: 'warning',
+  warning: 'warning', fallback: 'warning',
   authorized: 'info', processing: 'info', refunded: 'info', partially_refunded: 'info', running: 'info',
+  info: 'info', provider: 'info',
 }
 
 export function Status({ value, label }: { value: string; label?: string }) {
@@ -178,7 +182,7 @@ export function RecordLink({ to, id }: { to: string; id: string }) {
   return <Link className="record-link mono" to={to} title={id}>{shortId(id)}</Link>
 }
 
-export function Fields({ values }: { values: [string, ReactNode][] }) {
+export function Fields({ values }: { values: readonly (readonly [string, ReactNode])[] }) {
   return <dl className="fields">{values.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
 }
 

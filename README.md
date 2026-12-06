@@ -37,6 +37,7 @@ See [deployment and environment configuration](docs/DEPLOYMENT.md).
 3. Open the proposal. Switch to Approver, approve the retry, and execute it.
 4. Rerun the same reconciliation scope and inspect the audit trail.
 5. Search **Payments** for `PAY-1042` to investigate a gateway timeout or open **Anomalies** for the broader failure pattern.
+6. Open **Evaluation & health** to compare the recorded evaluation runs and check ledger coverage.
 
 [Two-to-three-minute demo script](docs/DEMO_SCRIPT.md) · [Workspace walkthrough](docs/PRODUCT_WALKTHROUGH.md)
 
@@ -61,7 +62,7 @@ flowchart LR
 
 Money is recorded and compared in integer minor units. Deterministic reconciliation stores time-scoped results that the agent can explain through evidence. A signed session scopes reads and actions to a merchant. Approval execution claims one eligible record, revalidates state and financial impact, and writes audit state in the same transaction.
 
-The Go adapter uses the published Ledger Engine transfer and account-history APIs at a pinned revision. Compose uses separate application and upstream databases. The bounded demo proof can link the seeded settlement payment to a real Go ledger journal. Offline or remaining seeded ledger observations carry explicit fixture provenance.
+The Go adapter uses the published Ledger Engine transfer and account-history APIs at a pinned revision. Compose uses separate application and upstream databases. The demo links up to 24 eligible captures per merchant to live Go journals, including `PAY-1043`. Payment and reconciliation screens distinguish verified journals, synthetic fixtures, and unavailable evidence.
 
 [Architecture, contracts, and design decisions](docs/ARCHITECTURE.md) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
 
@@ -82,11 +83,12 @@ Playwright starts a fresh temporary SQLite workspace on port 8010. Set `PAYOPS_E
 On PowerShell set `$env:PYTHONPATH = 'backend'` before running the benchmark. Use `export PYTHONPATH=backend` on POSIX.
 
 ```shell
-python -m evaluations.run
+python -m evaluations.run --require-pass
+python -m evaluations.v2 --require-pass
 python scripts/benchmark.py
 ```
 
-See [measured results and acceptance status](docs/PROGRESS.md) and [benchmark JSON](docs/benchmark-results.json). Real-model accuracy, costs and latency require separately configured credentials and evaluations. The baseline and simulated workflow results measure behavior on the synthetic scenario set.
+See the [V2 acceptance results](docs/V2_UPGRADE_PLAN.md), [V2 benchmark](docs/benchmark-v2.json), and [V1 verification record](docs/PROGRESS.md). The recorded evaluations measure behavior on synthetic scenarios. Real-model accuracy, costs, and latency require separately configured credentials and evaluation.
 
 ## Repository
 
@@ -102,6 +104,6 @@ See [measured results and acceptance status](docs/PROGRESS.md) and [benchmark JS
 
 ## Submission notes
 
-The application is deliberately scoped to synthetic operations and disposable reviewer environments. Production readiness would require authenticated workspace membership, externally retained audit records, operational incident procedures, payment-provider contracts, and separate security and finance validation. Scale and model benchmarks should be repeated for any deployment environment.
+The application is scoped to synthetic operations and disposable reviewer environments. A shared synthetic preview can use the fixed [read-only viewer](docs/DEPLOYMENT.md#shared-synthetic-preview). Production use would require authenticated workspace membership, externally retained audit records, payment-provider contracts, and separate security and finance validation.
 
 [Interview guide with 44 questions and practice exercises](docs/INTERVIEW_GUIDE.md)
