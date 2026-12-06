@@ -210,6 +210,16 @@ export type Anomaly = RecordData & {
   payment_id?: string | null
 }
 
+export type SettingsResponse = RecordData & {
+  anomaly_thresholds?: {
+    signal: string
+    label: string
+    unit: 'percent' | 'count'
+    min_change: number
+    description?: string | null
+  }[]
+}
+
 export type TrendPoint = { date: string; count: number; volume_minor: number; success_rate: number }
 
 export type Overview = {

@@ -5,9 +5,9 @@ import type { FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, post, queryString } from './api'
-import type { Anomaly, RecordData, Session } from './api'
+import type { Anomaly, RecordData, Session, SettingsResponse } from './api'
 import type { Theme } from './App'
-import { count, dateLabel, dateTime, merchantNames, numberField, roleNames, textField, titleCase } from './format'
+import { count, dateLabel, dateTime, merchantNames, roleNames, textField, titleCase } from './format'
 import { InvestigateLink } from './Overview'
 import { Busy, Confirm, Empty, ErrorState, Fields, JsonRecord, Loading, PageTitle, Panel, Status, TextLink, useToast } from './ui'
 
@@ -183,13 +183,13 @@ export function SimulationPage({ session }: { session: Session }) {
 }
 
 export function SettingsPage({ session, theme, setTheme }: { session: Session; theme: Theme; setTheme: (theme: Theme) => void }) {
-  const settings = useQuery({ queryKey: ['settings'], queryFn: ({ signal }) => api<RecordData>('/settings', { signal }) })
+  const settings = useQuery({ queryKey: ['settings'], queryFn: ({ signal }) => api<SettingsResponse>('/settings', { signal }) })
   const data = settings.data
   const provider = data?.provider
   const configuration = provider && typeof provider === 'object' ? provider as RecordData : {}
   const providerName = textField(configuration.name ?? configuration.type ?? provider ?? data?.ai_provider)
   const mode = textField(data?.environment ?? data?.mode, 'Synthetic sandbox')
-  const thresholds = data?.thresholds ?? data?.anomaly_thresholds
+  const thresholds = data?.anomaly_thresholds
   return (
     <>
       <PageTitle title="Settings" description="View the demo configuration and manage your display preference." />
@@ -224,12 +224,18 @@ export function SettingsPage({ session, theme, setTheme }: { session: Session; t
             {providerName.toLowerCase().includes('simulat') && <p className="muted">Reports come from the deterministic simulator.</p>}
           </div>}
         </Panel>
-        <Panel title="Operational thresholds" description="Read-only server configuration for detection and review.">
+        <Panel title="Operational thresholds" description="Read-only minimum changes from the baseline for anomaly detection.">
           {settings.isPending && <Loading compact />}
           {settings.isError && <ErrorState error={settings.error} retry={() => void settings.refetch()} />}
           {data && <div className="operations-form">
-            {thresholds && typeof thresholds === 'object'
-              ? <Fields values={Object.entries(thresholds).map(([key, value]) => [titleCase(key), numberField(value)?.toString() ?? String(value)])} />
+            {thresholds?.length
+              ? <Fields values={thresholds.map(({ signal, label, min_change, unit, description }) => {
+                const unitName = unit === 'percent' ? 'percentage point' : unit
+                return [label || titleCase(signal), <>
+                  <span>{count(min_change)} {unitName}{min_change === 1 ? '' : 's'}</span>
+                  {description && <div className="muted">{description}</div>}
+                </>]
+              })} />
               : <div className="info-note"><Activity size={17} /> The server did not expose threshold overrides. Detected signals include their thresholds.</div>}
             <TextLink to="/anomalies"><TriangleAlert size={14} /> View anomaly center</TextLink>
           </div>}
