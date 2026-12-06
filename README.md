@@ -10,11 +10,17 @@ PayOps AI compares payment, provider, settlement, and ledger records to detect d
 [![Go Ledger Engine](https://img.shields.io/badge/ledger-Go%20Ledger%20Engine-00ADD8)](services/ledger/Dockerfile)
 [![Database: PostgreSQL](https://img.shields.io/badge/database-PostgreSQL-4169E1)](docker-compose.yml)
 
+## Product Demo
+
+**[Open the live PayOps AI demo](https://payops-ai-demo.onrender.com/)** · **[Full Product Walkthrough (7 min 41 sec)](https://youtu.be/bMcme8iQKD8)**
+
+Watch the complete end-to-end PayOps AI product walkthrough, demonstrating financial discrepancy detection, adaptive investigations, evidence-backed recommendations, human-approved corrective actions, reconciliation verification, auditability, and engineering evaluation.
+
+[![Play the PayOps AI full product walkthrough on YouTube](https://i.ytimg.com/vi/bMcme8iQKD8/maxresdefault.jpg)](https://youtu.be/bMcme8iQKD8)
+
 [Reviewer demo](#reviewer-demo) · [Quick start](#quick-start) · [Quick product walkthrough](#quick-product-walkthrough) · [Verification](#engineering-verification) · [Documentation](#documentation)
 
 ## Reviewer demo
-
-**[Open the live PayOps AI demo](https://payops-ai-demo.onrender.com/)**
 
 The interactive demo gives each browser a temporary Meridian Commerce workspace with synthetic financial records, a simulated investigation provider, and fixture ledger evidence.
 
