@@ -12,11 +12,11 @@ PayOps AI compares payment, provider, settlement, and ledger records to detect d
 
 ## Product Demo
 
-**[Open the live PayOps AI demo](https://payops-ai-demo.onrender.com/)** · **[Full Product Walkthrough (7 min 41 sec)](https://youtu.be/bMcme8iQKD8)**
+**[Open the live PayOps AI demo](https://payops-ai-demo.onrender.com/)** · **[Full Product Walkthrough (3 min 34 sec)](https://youtu.be/0b1fobEtYlg?si=eoFMV1BXnb3cXlaS)**
 
 Watch the complete end-to-end PayOps AI product walkthrough, demonstrating financial discrepancy detection, adaptive investigations, evidence-backed recommendations, human-approved corrective actions, reconciliation verification, auditability, and engineering evaluation.
 
-[![Play the PayOps AI full product walkthrough on YouTube](https://i.ytimg.com/vi/bMcme8iQKD8/maxresdefault.jpg)](https://youtu.be/bMcme8iQKD8)
+[![Play the PayOps AI full product walkthrough on YouTube](https://i.ytimg.com/vi/bMcme8iQKD8/maxresdefault.jpg)](https://youtu.be/0b1fobEtYlg?si=eoFMV1BXnb3cXlaS)
 
 [Reviewer demo](#reviewer-demo) · [Quick start](#quick-start) · [Quick product walkthrough](#quick-product-walkthrough) · [Verification](#engineering-verification) · [Documentation](#documentation)
 
