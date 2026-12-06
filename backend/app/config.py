@@ -30,22 +30,35 @@ class Settings:
     investigations_per_minute: int = 15
 
     def __post_init__(self):
-        if self.access_mode not in {"local", "hosted_readonly"}:
-            raise ValueError("PAYOPS_ACCESS_MODE must be local or hosted_readonly.")
+        if self.access_mode not in {"local", "hosted_readonly", "hosted_interactive"}:
+            raise ValueError("PAYOPS_ACCESS_MODE must be local, hosted_readonly or hosted_interactive.")
         if not 1 <= self.hosted_requests_per_minute <= 600 or not 1 <= self.investigations_per_minute <= 60:
             raise ValueError("Request rates must be inside the configured bounds.")
-        if self.hosted_read_only:
+        if self.hosted:
             origin = urlsplit(self.public_origin)
             if (
                 not self.secure_cookie or len(self.session_key.encode()) < 32 or origin.scheme != "https"
                 or not origin.hostname or origin.username or origin.password or origin.path
                 or origin.query or origin.fragment
             ):
-                raise ValueError("Hosted read-only mode requires an HTTPS origin, secure cookies and a session key.")
+                raise ValueError("Hosted modes require an HTTPS origin, secure cookies and a session key.")
+        if self.hosted_interactive and (
+            self.database_url.startswith(("postgresql:", "postgres:")) or self.ledger_url
+            or not 2 <= self.seed_count <= 320
+        ):
+            raise ValueError("Hosted interactive mode requires SQLite, fixture ledger evidence and 2–320 synthetic payments.")
+
+    @property
+    def hosted(self) -> bool:
+        return self.hosted_read_only or self.hosted_interactive
 
     @property
     def hosted_read_only(self) -> bool:
         return self.access_mode == "hosted_readonly"
+
+    @property
+    def hosted_interactive(self) -> bool:
+        return self.access_mode == "hosted_interactive"
 
     @classmethod
     def from_environment(cls) -> "Settings":

@@ -1,7 +1,7 @@
 FROM node:22-bookworm-slim AS web
 WORKDIR /build
 COPY frontend/package*.json ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
@@ -13,9 +13,11 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --system --create-home payops \
     && mkdir /app/.data \
     && chown payops /app/.data
-COPY backend/ /app/backend/
+COPY backend/app/ /app/backend/app/
+COPY backend/migrations/ /app/backend/migrations/
 COPY evaluations/results.json evaluations/v2-results.json /app/evaluations/
 COPY --from=web /build/dist /app/frontend/dist
+COPY scripts/start-container.sh /usr/local/bin/payops-start
 USER payops
 EXPOSE 8000
-CMD ["python","-m","uvicorn","app.main:app","--app-dir","backend","--host","0.0.0.0","--port","8000","--no-access-log"]
+CMD ["sh", "/usr/local/bin/payops-start"]
