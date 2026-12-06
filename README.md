@@ -14,6 +14,8 @@ PayOps AI compares payment, provider, settlement, and ledger records to detect d
 
 ## Reviewer demo
 
+**[Open the live PayOps AI demo](https://payops-ai-demo.onrender.com/)**
+
 The interactive demo gives each browser a temporary Meridian Commerce workspace with synthetic financial records, a simulated investigation provider, and fixture ledger evidence.
 
 1. Open **Reconciliation**, enter `PAY-1043` in **Payment ID**, and select **Start run**.
