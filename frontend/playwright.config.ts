@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const serverOrigin = 'http://127.0.0.1:8010'
 const externalOrigin = process.env.PAYOPS_BASE_URL
+const localTls = externalOrigin && /^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(externalOrigin)
 const root = fileURLToPath(new URL('..', import.meta.url))
 const configuredDatabase = process.env.PAYOPS_E2E_DATABASE_URL
 const temporaryDatabase = !externalOrigin && !configuredDatabase
@@ -34,6 +35,7 @@ export default defineConfig({
   reporter: 'list',
   use: {
     baseURL: externalOrigin ?? serverOrigin,
+    ignoreHTTPSErrors: Boolean(localTls),
     viewport: { width: 1440, height: 1000 },
     launchOptions: process.env.PAYOPS_BROWSER_EXECUTABLE
       ? { executablePath: process.env.PAYOPS_BROWSER_EXECUTABLE }

@@ -127,6 +127,14 @@ export function SimulationPage({ session }: { session: Session }) {
     event.preventDefault()
     generate.mutate(false)
   }
+  if (session.access_mode === 'hosted_interactive') return (
+    <>
+      <PageTitle title="Simulation Lab" description="The public workspace starts with pre-seeded synthetic scenarios." />
+      <Panel title="Demo scenarios">
+        <Empty title="Try the delayed settlement" description="Reconcile PAY-1043 to reproduce the incident. To restore the original records, select Restart demo in the demo access menu." action={<TextLink to="/reconciliation">Open Reconciliation</TextLink>} />
+      </Panel>
+    </>
+  )
   if (session.read_only) return (
     <>
       <PageTitle title="Simulation Lab" description="The sandbox runs on synthetic merchant records." />

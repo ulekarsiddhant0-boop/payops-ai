@@ -10,7 +10,20 @@ PayOps AI compares payment, provider, settlement, and ledger records to detect d
 [![Go Ledger Engine](https://img.shields.io/badge/ledger-Go%20Ledger%20Engine-00ADD8)](services/ledger/Dockerfile)
 [![Database: PostgreSQL](https://img.shields.io/badge/database-PostgreSQL-4169E1)](docker-compose.yml)
 
-[Quick start](#quick-start) · [Quick product walkthrough](#quick-product-walkthrough) · [Verification](#engineering-verification) · [Documentation](#documentation)
+[Reviewer demo](#reviewer-demo) · [Quick start](#quick-start) · [Quick product walkthrough](#quick-product-walkthrough) · [Verification](#engineering-verification) · [Documentation](#documentation)
+
+## Reviewer demo
+
+**[Open the live PayOps AI demo](https://payops-ai-demo.onrender.com/)**
+
+The interactive demo gives each browser a temporary Meridian Commerce workspace with synthetic financial records, a simulated investigation provider, and fixture ledger evidence.
+
+1. Open **Reconciliation**, enter `PAY-1043` in **Payment ID**, and select **Start run**.
+2. Open **Delayed Settlement**, select **Investigate discrepancy**, and start the investigation. Review the retrieved evidence, decision timeline, hypotheses, and proposed settlement retry.
+3. Use **Demo access** to switch to **Approver**. Open the proposal in **Approvals**, approve it, and execute the simulated retry.
+4. Rerun reconciliation for `PAY-1043` and check that the run finds no discrepancies. Open **Audit log** for the correction history and **Evaluation & health** for engineering results.
+
+Use **Restart demo** to restore fresh synthetic records. On Render Free, the app can take about a minute to wake after 15 minutes of inactivity. A service restart, redeploy, or spin-down clears the temporary workspaces. [Render deployment](docs/DEPLOYMENT.md#interactive-demo-on-render) · [Render Free limits](https://render.com/docs/free)
 
 ![PayOps AI operations dashboard showing payment trends, settlement health, and the operations queue](docs/screenshots/overview.png)
 
@@ -101,7 +114,7 @@ OpenAI and Gemini integrations are implemented. A `gpt-4.1-mini` trial hit a pro
 
 In the local 10,000-payment SQLite benchmark, V2 reconciliation was slower than V1 (median/P95 **10.22/16.49 s** versus **1.45/3.14 s**). Investigation also slowed (**1.13/1.75 s** versus **0.23/0.37 s**). The measurements use one synthetic merchant, one process, in-process HTTP, and a simulated provider. [V1 artifact](docs/benchmark-results.json) · [V2 artifact](docs/benchmark-v2.json) · [Full benchmark comparison and limits](docs/VERIFICATION.md#performance-benchmarks)
 
-Payments and corrections are synthetic. Local demo sessions can switch roles and exercise write workflows. The hosted preview mode uses a fixed viewer and blocks new investigations, role changes, and writes. [Preview configuration](docs/DEPLOYMENT.md#shared-synthetic-preview)
+Payments and corrections are synthetic. The interactive demo restricts each browser to analyst and approver roles in a temporary workspace. The shared synthetic preview uses a fixed viewer for read-only access. [Preview configuration](docs/DEPLOYMENT.md#shared-synthetic-preview)
 
 ## Documentation
 

@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import json
@@ -6,7 +7,7 @@ import re
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime
 from queue import Empty, SimpleQueue
 from secrets import token_hex
@@ -20,14 +21,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .anomalies import SIGNALS
-from .approvals import Approvals
 from .auth import COOKIE, MERCHANTS, SESSION_SECONDS, Login, Session, Sessions
 from .config import Settings
 from .db import Database, DatabaseUnavailable
-from .finance import Finance, FinanceError
-from .investigation import Investigations
+from .demo import ActiveSession, DemoSessions, DemoVisitor, Workspace
+from .finance import FinanceError
 from .ledger import LedgerClient, LedgerUnavailable, OfflineLedger
-from .providers import provider_from_environment
+from .providers import SimulatedProvider, provider_from_environment
 from .reporting import evaluation_summaries
 from .request_limits import BODY_LIMIT, SAFE_METHODS, ApiBodyLimit, MinuteLimits
 from .workflow_store import WorkflowError, list_audit
@@ -98,33 +98,51 @@ class WebhookInput(Input):
     metadata: dict[str, str] = Field(default_factory=dict, max_length=10)
 
 
-def problem(request: Request, status: int, code: str, message: str) -> JSONResponse:
+def problem(request: Request, status: int, code: str, message: str, *, headers=None) -> JSONResponse:
     return JSONResponse(
         status_code=status,
         content={"error": {"code": code, "message": message, "request_id": request.state.request_id}},
+        headers=headers,
     )
 
 
 def require(*roles: str) -> Callable:
-    def check(request: Request) -> Session:
-        identity = request.app.state.sessions.verify(request.cookies.get(COOKIE, ""))
-        if request.app.state.hosted_read_only and identity is not None and (
-            identity.merchant != "meridian" or identity.role != "analyst" or not identity.actor.startswith("viewer-")
-        ):
-            identity = None
-        if identity is None:
+    def check(request: Request):
+        state = request.app.state
+        token = request.cookies.get(COOKIE, "")
+        demos = state.demos
+        if demos is not None:
+            active = demos.acquire(token)
+        else:
+            identity = state.sessions.verify(token)
+            if state.hosted_read_only and identity is not None and (
+                identity.merchant != "meridian" or identity.role != "analyst" or not identity.actor.startswith("viewer-")
+            ):
+                identity = None
+            active = (ActiveSession(identity.role, identity.merchant, identity.actor, state.workspace)
+                      if identity is not None else None)
+        if active is None:
             raise HTTPException(401, {"code": "session_required", "message": "Start a demo session."})
-        if roles and identity.role not in roles:
-            raise HTTPException(403, {
-                "code": "role_required", "message": "This role cannot perform the requested operation.",
-            })
-        return identity
+        try:
+            if active.visitor is not None:
+                retry = state.traffic.take("demo-workspace", active.visitor.public_id, 120)
+                if retry:
+                    raise HTTPException(429, {"code": "rate_limited", "message": "Too many requests. Try again shortly."},
+                                        headers={"Retry-After": str(retry)})
+            if roles and active.role not in roles:
+                raise HTTPException(403, {
+                    "code": "role_required", "message": "This role cannot perform the requested operation.",
+                })
+            yield active
+        finally:
+            if active.visitor is not None:
+                demos.release(active.visitor)
     return check
 
 
-Operator = Annotated[Session, Depends(require())]
-Approver = Annotated[Session, Depends(require("approver", "admin"))]
-Admin = Annotated[Session, Depends(require("admin"))]
+Operator = Annotated[ActiveSession, Depends(require())]
+Approver = Annotated[ActiveSession, Depends(require("approver", "admin"))]
+Admin = Annotated[ActiveSession, Depends(require("admin"))]
 
 
 def record_or_404(value, label: str):
@@ -135,27 +153,38 @@ def record_or_404(value, label: str):
 
 def create_app(settings: Settings | None = None, *, ledger=None, provider=None) -> FastAPI:
     conf = settings or Settings.from_environment()
-    db = Database(conf.database_url)
-    if ledger is None:
+    db = Database(":memory:" if conf.hosted_interactive else conf.database_url)
+    if conf.hosted_interactive:
+        ledger = OfflineLedger()
+        provider = SimulatedProvider()
+    elif ledger is None:
         ledger = (
             LedgerClient(conf.ledger_url, conf.ledger_token, conf.ledger_admin_token)
             if conf.ledger_url else OfflineLedger()
         )
-    finance = Finance(db, ledger)
-    provider = provider if provider is not None else provider_from_environment()
-    investigations = Investigations(db, finance, provider)
-    approvals = Approvals(db, finance)
+    if provider is None:
+        provider = provider_from_environment()
+    workspace = Workspace.create(db, ledger, provider)
+    finance = workspace.finance
+    demos = DemoSessions(db, ledger, provider) if conf.hosted_interactive else None
     investigation_slots = BoundedSemaphore(3)
     traffic = MinuteLimits()
+
+    async def prune_demo_sessions():
+        while True:
+            await asyncio.sleep(60)
+            demos.prune()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
             db.initialize()
-            recovered = investigations.expire_interrupted()
+            recovered = workspace.investigations.expire_interrupted()
             if recovered:
                 log.info(json.dumps({"event": "investigations_recovered", "count": recovered}))
-            if conf.auto_seed:
+            if conf.hosted_interactive:
+                finance.seed("meridian", count=conf.seed_count)
+            elif conf.auto_seed:
                 for merchant in MERCHANTS:
                     if finance.payments(merchant, limit=1)["total"] == 0:
                         finance.seed(merchant, count=conf.seed_count)
@@ -165,17 +194,29 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
                         finance.reconcile(merchant)
             with ThreadPoolExecutor(max_workers=3, thread_name_prefix="payops-investigation") as workers:
                 app.state.workers = workers
-                yield
+                pruning = asyncio.create_task(prune_demo_sessions()) if demos is not None else None
+                try:
+                    yield
+                finally:
+                    if pruning is not None:
+                        pruning.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await pruning
         finally:
+            if demos is not None:
+                demos.close()
             db.close()
 
     app = FastAPI(title="PayOps AI", version="2.0.0", lifespan=lifespan,
-                  docs_url=None if conf.hosted_read_only else "/api/docs",
-                  openapi_url=None if conf.hosted_read_only else "/api/openapi.json", redoc_url=None)
+                  docs_url=None if conf.hosted else "/api/docs",
+                  openapi_url=None if conf.hosted else "/api/openapi.json", redoc_url=None)
     app.add_middleware(ApiBodyLimit)
     app.state.sessions = Sessions(conf.session_key)
     app.state.db = db
     app.state.finance = finance
+    app.state.workspace = workspace
+    app.state.demos = demos
+    app.state.traffic = traffic
     app.state.hosted_read_only = conf.hosted_read_only
 
     def request_rejection(request: Request):
@@ -188,15 +229,20 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
         if write:
             origin = request.headers.get("origin")
             allowed = conf.public_origin or f"{request.url.scheme}://{request.headers.get('host', '')}"
-            if (origin and origin != allowed) or request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+            if ((origin or conf.hosted_interactive) and origin != allowed
+                    or request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}):
                 return problem(request, 403, "origin_mismatch", "Use the same-origin operations workspace.")
             size = request.headers.get("content-length", "0")
             if not size.isdecimal() or len(size) > 6 or int(size) > BODY_LIMIT:
                 return problem(request, 413, "request_too_large", "The request body is too large.")
         client = request.client.host if request.client else "unknown"
         retry = 0
-        if conf.hosted_read_only:
+        if conf.hosted:
             retry = traffic.take("hosted", client, conf.hosted_requests_per_minute)
+            if conf.hosted_interactive and not retry:
+                retry = traffic.take("demo-global", "", 600)
+                if write and not retry and path in {"/api/session", "/api/session/reset"}:
+                    retry = traffic.take("demo-login", client, 12) or traffic.take("demo-login-global", "", 48)
         elif write and path in {"/api/investigations", "/api/investigations/stream"}:
             retry = traffic.take("investigations", client, conf.investigations_per_minute)
         if retry:
@@ -217,7 +263,7 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
-        if conf.hosted_read_only:
+        if conf.hosted:
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
             response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
             response.headers["Content-Security-Policy"] = (
@@ -237,8 +283,8 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
     async def http_problem(request: Request, exc: StarletteHTTPException):
         detail = exc.detail
         if isinstance(detail, dict):
-            return problem(request, exc.status_code, detail["code"], detail["message"])
-        return problem(request, exc.status_code, "http_error", str(detail))
+            return problem(request, exc.status_code, detail["code"], detail["message"], headers=exc.headers)
+        return problem(request, exc.status_code, "http_error", str(detail), headers=exc.headers)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError):
@@ -271,10 +317,9 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
     def health():
         return {"status": "ok"}
 
-    def readiness():
+    def readiness(database: Database = db):
         try:
-            with db.connect() as conn:
-                conn.execute("SELECT 1").fetchone()
+            database.check()
             db_ready = True
         except Exception as exc:
             log.warning("database_readiness exception_class=%s", type(exc).__name__)
@@ -289,28 +334,54 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
         return {"status": "ready" if db_ready and ledger_ready else "unavailable",
                 "database": db_ready, "ledger": ledger_ready, "ledger_mode": ledger.mode}
 
-    def session_data(identity: Session):
-        return {**identity.public(), "access_mode": conf.access_mode, "read_only": conf.hosted_read_only}
+    @app.get("/api/access")
+    def access():
+        return {"access_mode": conf.access_mode}
+
+    def session_data(identity: Session, visitor: DemoVisitor | None = None):
+        data = {**identity.public(), "access_mode": conf.access_mode, "read_only": conf.hosted_read_only}
+        if visitor is not None:
+            data["workspace_id"] = visitor.public_id
+        return data
+
+    def set_session_cookie(response: Response, token: str, seconds: int):
+        response.set_cookie(COOKIE, token, max_age=seconds, httponly=True,
+                            secure=conf.secure_cookie, samesite="strict", path="/api")
 
     @app.post("/api/session")
-    def login(body: Login, response: Response):
+    def login(body: Login, request: Request, response: Response):
+        if demos is not None:
+            if body.merchant != "meridian" or body.role == "admin":
+                raise HTTPException(403, {"code": "reviewer_role_required",
+                                          "message": "Select the analyst or approver role for Meridian."})
+            visitor, token = demos.login(request.cookies.get(COOKIE, ""), body.role)
+            if token is not None:
+                set_session_cookie(response, token, demos.cookie_seconds(visitor))
+            return session_data(visitor.identity(body.role), visitor)
         if conf.hosted_read_only and body != Login():
             raise HTTPException(403, {"code": "fixed_viewer", "message": "The hosted workspace has a fixed viewer role."})
         if not conf.demo_login and not conf.hosted_read_only:
             raise HTTPException(403, {"code": "demo_login_disabled", "message": "Demo login is disabled."})
         identity, token = app.state.sessions.issue(body, viewer=conf.hosted_read_only)
-        response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
-                            secure=conf.secure_cookie, samesite="strict", path="/api")
+        set_session_cookie(response, token, SESSION_SECONDS)
         return session_data(identity)
+
+    @app.post("/api/session/reset")
+    def reset_session(request: Request, response: Response):
+        if demos is None:
+            raise HTTPException(404, {"code": "not_found", "message": "The API route was not found."})
+        visitor, token = demos.reset(request.cookies.get(COOKIE, ""))
+        set_session_cookie(response, token, demos.cookie_seconds(visitor))
+        return session_data(visitor.identity("analyst"), visitor)
 
     @app.get("/api/session")
     def session(identity: Operator):
-        return session_data(identity)
+        return session_data(identity, identity.visitor)
 
     @app.get("/api/overview")
     def overview(identity: Operator):
-        data = finance.overview(identity.merchant)
-        activity = investigations.list(identity.merchant, limit=12)
+        data = identity.workspace.finance.overview(identity.merchant)
+        activity = identity.workspace.investigations.list(identity.merchant, limit=12)
         data["agent_activity"] = activity
         data["active_investigations"] = sum(item["status"] == "running" for item in activity)
         return data
@@ -319,48 +390,54 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
     def payments(identity: Operator, q: ShortQuery = None, status: ShortQuery = None,
                  method: ShortQuery = None, page: Page = 1, limit: Limit = 25,
                  sort: ShortQuery = None):
-        return finance.payments(identity.merchant, q=q, status=status, method=method,
-                                offset=(page - 1) * limit, limit=limit, sort=sort or "newest")
+        return identity.workspace.finance.payments(identity.merchant, q=q, status=status, method=method,
+                                                  offset=(page - 1) * limit, limit=limit, sort=sort or "newest")
 
     @app.get("/api/payments/{payment_id}")
     def payment(identity: Operator, payment_id: PathID):
-        return record_or_404(finance.payment(identity.merchant, payment_id), "Payment")
+        return record_or_404(identity.workspace.finance.payment(identity.merchant, payment_id), "Payment")
 
     @app.post("/api/payments", status_code=201)
     def create_payment(identity: Admin, body: PaymentInput,
                        key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)]):
-        return finance.create_payment(identity.merchant, **body.model_dump(), idempotency_key=key, actor=identity.actor)
+        return identity.workspace.finance.create_payment(
+            identity.merchant, **body.model_dump(), idempotency_key=key, actor=identity.actor,
+        )
 
     @app.post("/api/payments/{payment_id}/webhooks")
     def webhook(identity: Admin, payment_id: PathID, body: WebhookInput):
-        return finance.process_webhook(identity.merchant, payment_id, **body.model_dump(), actor=identity.actor)
+        return identity.workspace.finance.process_webhook(
+            identity.merchant, payment_id, **body.model_dump(), actor=identity.actor,
+        )
 
     @app.get("/api/settlements")
     def settlements(identity: Operator, status: ShortQuery = None, batch_id: ShortQuery = None,
                     page: Page = 1, limit: Limit = 25):
-        return finance.settlements(identity.merchant, status=status, batch_id=batch_id,
-                                   offset=(page - 1) * limit, limit=limit)
+        return identity.workspace.finance.settlements(identity.merchant, status=status, batch_id=batch_id,
+                                                     offset=(page - 1) * limit, limit=limit)
 
     @app.get("/api/settlements/{settlement_id}")
     def settlement(identity: Operator, settlement_id: PathID):
-        return record_or_404(finance.settlement(identity.merchant, settlement_id), "Settlement")
+        return record_or_404(identity.workspace.finance.settlement(identity.merchant, settlement_id), "Settlement")
 
     @app.get("/api/reconciliation/runs")
     def reconciliation_runs(identity: Operator):
-        return finance.runs(identity.merchant)
+        return identity.workspace.finance.runs(identity.merchant)
 
     @app.post("/api/reconciliation/runs", status_code=201)
     def reconcile(identity: Operator, body: RunInput):
-        return finance.reconcile(identity.merchant, actor=identity.actor,
-                                 **body.model_dump(mode="json", exclude_none=True))
+        if identity.visitor is not None:
+            demos.charge(identity.visitor, "reconciliations")
+        return identity.workspace.finance.reconcile(identity.merchant, actor=identity.actor,
+                                                    **body.model_dump(mode="json", exclude_none=True))
 
     @app.get("/api/reconciliation/runs/{run_id}")
     def reconciliation_run(identity: Operator, run_id: PathID):
-        return record_or_404(finance.run(identity.merchant, run_id), "Reconciliation run")
+        return record_or_404(identity.workspace.finance.run(identity.merchant, run_id), "Reconciliation run")
 
     @app.get("/api/reconciliation/runs/{run_id}/export")
     def export_reconciliation(identity: Operator, run_id: PathID):
-        run = record_or_404(finance.run(identity.merchant, run_id), "Reconciliation run")
+        run = record_or_404(identity.workspace.finance.run(identity.merchant, run_id), "Reconciliation run")
         fields = ("payment_id", "settlement_id", "kind", "severity", "currency", "impact_minor", "summary")
         lines = io.StringIO(newline="")
         writer = csv.DictWriter(lines, fieldnames=fields, extrasaction="ignore")
@@ -375,31 +452,42 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
 
     @app.get("/api/anomalies")
     def anomalies(identity: Operator):
-        return finance.anomalies(identity.merchant)
+        return identity.workspace.finance.anomalies(identity.merchant)
 
-    def claim_investigation():
+    def claim_investigation(identity: ActiveSession):
         if not investigation_slots.acquire(blocking=False):
             raise HTTPException(429, {"code": "investigations_busy",
                                      "message": "Investigations are busy. Try again shortly."})
+        if identity.visitor is not None:
+            try:
+                demos.charge(identity.visitor, "investigations")
+            except BaseException:
+                investigation_slots.release()
+                raise
 
     @app.post("/api/investigations", status_code=201)
     def investigate(identity: Operator, body: InvestigationInput):
-        claim_investigation()
+        claim_investigation(identity)
         try:
-            return investigations.run(identity.merchant, identity.actor, **body.model_dump())
+            return identity.workspace.investigations.run(identity.merchant, identity.actor, **body.model_dump())
         finally:
             investigation_slots.release()
 
     @app.post("/api/investigations/stream")
     def investigate_stream(identity: Operator, body: InvestigationInput):
-        claim_investigation()
+        claim_investigation(identity)
         events = SimpleQueue()
         done = object()
+        visitor = identity.visitor
+        if visitor is not None:
+            demos.retain(visitor)
 
         def work():
             try:
-                report = investigations.run(identity.merchant, identity.actor, **body.model_dump(),
-                                            progress=lambda event: events.put(("progress", event)))
+                report = identity.workspace.investigations.run(
+                    identity.merchant, identity.actor, **body.model_dump(),
+                    progress=lambda event: events.put(("progress", event)),
+                )
                 events.put(("report", report))
             except Exception as exc:
                 log.warning("investigation_stream_error exception_class=%s", type(exc).__name__)
@@ -407,9 +495,17 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
                                       "message": getattr(exc, "message", "The investigation failed.")}))
             finally:
                 events.put(done)
+                if visitor is not None:
+                    demos.release(visitor)
                 investigation_slots.release()
 
-        app.state.workers.submit(work)
+        try:
+            app.state.workers.submit(work)
+        except BaseException:
+            if visitor is not None:
+                demos.release(visitor)
+            investigation_slots.release()
+            raise
 
         def frames():
             while True:
@@ -428,31 +524,32 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
 
     @app.get("/api/investigations")
     def investigation_list(identity: Operator, limit: Limit = 25, page: Page = 1):
-        return investigations.list(identity.merchant, limit=limit, offset=(page - 1) * limit)
+        return identity.workspace.investigations.list(identity.merchant, limit=limit, offset=(page - 1) * limit)
 
     @app.get("/api/investigations/{run_id}")
     def investigation_detail(identity: Operator, run_id: PathID):
-        return record_or_404(investigations.get(identity.merchant, run_id), "Investigation")
+        return record_or_404(identity.workspace.investigations.get(identity.merchant, run_id), "Investigation")
 
     @app.get("/api/approvals")
     def approval_list(identity: Operator):
-        return approvals.list(identity.merchant, read_only=conf.hosted_read_only)
+        return identity.workspace.approvals.list(identity.merchant, read_only=conf.hosted_read_only)
 
     @app.get("/api/approvals/{approval_id}")
     def approval_detail(identity: Operator, approval_id: PathID):
-        return record_or_404(approvals.get(identity.merchant, approval_id, read_only=conf.hosted_read_only), "Approval")
+        proposal = identity.workspace.approvals.get(identity.merchant, approval_id, read_only=conf.hosted_read_only)
+        return record_or_404(proposal, "Approval")
 
     @app.post("/api/approvals/{approval_id}/decision")
     def decide(identity: Approver, approval_id: PathID, body: DecisionInput):
-        return approvals.decide(identity.merchant, approval_id, identity.actor, body.decision)
+        return identity.workspace.approvals.decide(identity.merchant, approval_id, identity.actor, body.decision)
 
     @app.post("/api/approvals/{approval_id}/execute")
     def execute(identity: Approver, approval_id: PathID):
-        return approvals.execute(identity.merchant, approval_id, identity.actor)
+        return identity.workspace.approvals.execute(identity.merchant, approval_id, identity.actor)
 
     @app.get("/api/audit")
     def audit(identity: Operator, page: Page = 1, limit: Limit = 100):
-        return list_audit(db, identity.merchant, limit=limit, offset=(page - 1) * limit)
+        return list_audit(identity.workspace.db, identity.merchant, limit=limit, offset=(page - 1) * limit)
 
     @app.get("/api/settings")
     def settings_view(identity: Operator):
@@ -462,9 +559,9 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
         )
         return {"environment": "synthetic", "provider": name, "provider_mode": name,
                 "provider_status": status,
-                "ledger_mode": ledger.mode, "ledger_coverage": finance.ledger_coverage(identity.merchant),
+                "ledger_mode": ledger.mode, "ledger_coverage": identity.workspace.finance.ledger_coverage(identity.merchant),
                 "merchant": identity.merchant,
-                "merchants": ({identity.merchant: MERCHANTS[identity.merchant]} if conf.hosted_read_only else MERCHANTS),
+                "merchants": ({"meridian": MERCHANTS["meridian"]} if conf.hosted else MERCHANTS),
                 "anomaly_thresholds": [
                     {"signal": signal, "label": label, "unit": unit, "min_change": floor}
                     for signal, (label, unit, floor) in SIGNALS.items()
@@ -472,26 +569,27 @@ def create_app(settings: Settings | None = None, *, ledger=None, provider=None) 
 
     @app.get("/api/system")
     def system_view(identity: Operator):
-        db_ready, ledger_ready = readiness()
+        db_ready, ledger_ready = readiness(identity.workspace.db)
         return {
             "evaluation_runs": evaluation_summaries(conf.evaluation_dir),
             "database": {"ready": db_ready},
             "ledger": {"ready": ledger_ready, "mode": ledger.mode,
-                       "coverage": finance.ledger_coverage(identity.merchant) if db_ready else {}},
-            "recent_agent_failures": investigations.recent_failure_count(identity.merchant) if db_ready else None,
+                       "coverage": identity.workspace.finance.ledger_coverage(identity.merchant) if db_ready else {}},
+            "recent_agent_failures": (identity.workspace.investigations.recent_failure_count(identity.merchant)
+                                      if db_ready else None),
         }
 
     @app.post("/api/ledger/recover")
     def recover_ledger(identity: Admin):
-        return finance.recover_ledger(identity.merchant, actor=identity.actor)
+        return identity.workspace.finance.recover_ledger(identity.merchant, actor=identity.actor)
 
     @app.post("/api/simulation/seed")
     def seed(identity: Admin, body: SeedInput):
-        return finance.seed(identity.merchant, **body.model_dump(), actor=identity.actor)
+        return identity.workspace.finance.seed(identity.merchant, **body.model_dump(), actor=identity.actor)
 
     @app.post("/api/simulation/incidents", status_code=201)
     def incident(identity: Admin, body: IncidentInput):
-        return finance.inject(identity.merchant, body.scenario, actor=identity.actor)
+        return identity.workspace.finance.inject(identity.merchant, body.scenario, actor=identity.actor)
 
     @app.get("/{path:path}", include_in_schema=False)
     def frontend(path: str):

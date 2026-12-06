@@ -1,5 +1,17 @@
 # Run PayOps AI
 
+## Interactive demo on Render
+
+The root `render.yaml` provisions one Free Docker web service in Singapore. The image builds React with Vite and serves it from FastAPI on the same origin. The container binds to `0.0.0.0` on Render's `PORT` and uses `/ready` for its health check. The startup script uses Render's assigned HTTPS origin and a Blueprint-generated session secret.
+
+1. Push the deployment revision to GitHub. In the Render Dashboard, choose **New → Blueprint** and select the repository and the branch containing `render.yaml`.
+2. Review the plan for one Free web service, then deploy it from a Hobby workspace with no payment method. Render build and bandwidth quotas still apply. In the Blueprint settings, set **Auto Sync** to **No**. Use manual syncs and deploys to control when configuration changes take effect and Render rebuilds the image.
+3. Open the service's assigned HTTPS URL after `/ready` is healthy. Check the workflow in a fresh browser using [the reviewer walkthrough](../README.md#reviewer-demo).
+
+The interactive service seeds a SQLite template at startup and gives each browser a private in-memory workspace. New workspaces start as a synthetic analyst and can switch to synthetic approver for the approval and execution steps. **Restart demo** discards the current workspace and restores the initial records. Workspaces expire after 30 minutes. The service caps active workspaces at 48 and each workspace at 25 reconciliation runs and 12 investigations. The investigation provider runs locally in simulated mode and uses fixture evidence for ledger records. The Compose configuration supports live journal verification with the Go Ledger Engine.
+
+Render Free spins down after 15 minutes without incoming traffic. A new request wakes the service, typically in about a minute. The workspace resets on service restart, redeploy, or spin-down. [Render Blueprint setup](https://render.com/docs/infrastructure-as-code) · [Render Free quotas](https://render.com/docs/free)
+
 ## Local demo
 
 Use Python 3.13 and Node 22.12 or newer. Run these commands from the repository root. On Windows, activate with `./.venv/Scripts/Activate.ps1` in place of the POSIX activation line.

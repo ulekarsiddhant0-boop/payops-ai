@@ -1,0 +1,25 @@
+services:
+  - name: payops-ai-demo
+    type: web
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /ready
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: PAYOPS_ACCESS_MODE
+        value: hosted_interactive
+      - key: PAYOPS_DATABASE_URL
+        value: sqlite:////app/.data/payops.sqlite3
+      - key: PAYOPS_AI_PROVIDER
+        value: simulated
+      - key: PAYOPS_SECURE_COOKIE
+        value: 'true'
+      - key: PAYOPS_DEMO_LOGIN
+        value: 'false'
+      - key: PAYOPS_SESSION_KEY
+        generateValue: true
+      - key: PAYOPS_SEED_COUNT
+        value: '120'
+      - key: PAYOPS_HOSTED_REQUESTS_PER_MINUTE
+        value: '360'
