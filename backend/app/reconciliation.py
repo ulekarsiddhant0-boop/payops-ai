@@ -64,7 +64,7 @@ def normalize_filters(raw: dict) -> dict:
     return filters
 
 
-def _scope(merchant: str, filters: dict, provider_only: bool = False) -> tuple[str, list[str]]:
+def payment_scope(merchant: str, filters: dict, provider_only: bool = False) -> tuple[str, list[str]]:
     table = "provider_payments" if provider_only else "payments"
     time_column = "occurred_at" if provider_only else "created_at"
     clauses = ["p.merchant_id = ?"]
@@ -158,11 +158,14 @@ def _inspect(payment: dict, provider: list[dict], settlements: list[dict], ledge
         elif settlement["amount_minor"] != settlement_net:
             add("settlement_amount_mismatch", "high", "Settlement amount differs from captured amount less refunds",
                 settlement_net, settlement["amount_minor"], abs(settlement_net - settlement["amount_minor"]), sid)
-        if settlement["status"] == "delayed" or (settlement["status"] != "settled" and settlement["due_at"] < now_text):
+        if settlement["status"] == "failed":
+            add("failed_settlement", "high", "The provider reports a failed settlement", "settled", "failed",
+                net if captured else 0, sid)
+        elif settlement["status"] == "delayed" or (settlement["status"] != "settled" and settlement["due_at"] < now_text):
             add("delayed_settlement", "high", "The expected settlement has missed its simulated due time", "settled",
                 settlement["status"], net if captured else 0, sid)
     if captured:
-        if ledger is None:
+        if ledger is None or ledger.get("availability") == "not_found":
             add("missing_ledger", "critical", "No ledger observation is available for the captured payment", gross, None, net)
         elif ledger.get("availability") in {"unavailable", "unlinked"}:
             add("ledger_unavailable", "high", "The upstream ledger did not verify this payment",
@@ -184,11 +187,14 @@ def _inspect(payment: dict, provider: list[dict], settlements: list[dict], ledge
 
 
 def calculate_run(conn: Connection, merchant: str, filters: dict, now: datetime, live: dict) -> dict:
-    scope = _scope(merchant, filters)
+    scope = payment_scope(merchant, filters)
     payments = list(conn.execute(scope[0] + " ORDER BY p.id", scope[1]))
     provider = _related(conn, "provider_payments", scope, "r.occurred_at DESC, r.id DESC")
     settlements = _related(conn, "settlements", scope, "r.created_at DESC, r.id DESC")
     ledger_rows = _related(conn, "ledger_observations", scope, "r.observed_at DESC, r.reference DESC")
+    intents = {row["payment_id"]: row for row in conn.execute(
+        "SELECT payment_id,intent_id,status FROM ledger_link_intents WHERE merchant_id=?", (merchant,),
+    )}
     duplicate_events = _related(conn, "payment_events", scope, "r.occurred_at, r.id")
     refunds = _related(conn, "refunds", scope, "r.occurred_at, r.id")
     findings = []
@@ -197,16 +203,22 @@ def calculate_run(conn: Connection, merchant: str, filters: dict, now: datetime,
     for raw in payments:
         payment = dict(raw)
         payment_id = payment["id"]
-        stored_ledger = next((row for row in ledger_rows.get(payment_id, []) if row["reference"] == payment["ledger_ref"]), None)
+        ledger = next((row for row in ledger_rows.get(payment_id, []) if row["reference"] == payment["ledger_ref"]), None)
+        intent = intents.get(payment_id)
+        if intent or (ledger and ledger["source"] == "ledger_engine"):
+            intent_id = intent["intent_id"] if intent else None
+            status = intent["status"] if intent else None
+            key = (payment_id, payment["ledger_ref"], intent_id, status)
+            # A link can change during the external read. Stored amounts cannot verify the new link.
+            ledger = live[key] if key in live else {"availability": "unlinked" if status == "pending" else "unavailable"}
         payment_findings = _inspect(payment, provider.get(payment_id, []), settlements.get(payment_id, []),
-                                    live.get(payment["ledger_ref"], stored_ledger), duplicate_events.get(payment_id, []),
-                                    refunds.get(payment_id, []), now_text)
+                                    ledger, duplicate_events.get(payment_id, []), refunds.get(payment_id, []), now_text)
         findings.extend(payment_findings)
         matched += not payment_findings
 
     orphans = {}
     if "batch_id" not in filters:
-        sql, params = _scope(merchant, filters, provider_only=True)
+        sql, params = payment_scope(merchant, filters, provider_only=True)
         for row in conn.execute(sql + " ORDER BY p.payment_id, p.occurred_at DESC, p.id DESC", params):
             orphans.setdefault(row["payment_id"], dict(row))
     for payment_id, row in orphans.items():

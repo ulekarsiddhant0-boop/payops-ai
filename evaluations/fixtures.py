@@ -1,6 +1,8 @@
 from datetime import UTC, datetime, timedelta
+from contextlib import contextmanager
 from random import Random
 from time import sleep
+from unittest.mock import patch
 
 from app.domain import iso
 from app.providers import ProviderFailure, ProviderResult, Selection
@@ -11,6 +13,18 @@ PAYMENT = "PAY-EVAL"
 MERCHANT = "evaluation_fixture"
 FOREIGN = "evaluation_other_workspace"
 AMOUNT = 125_750
+
+
+@contextmanager
+def fixture_clock():
+    with (
+        patch("app.finance.utc_now", return_value=ANCHOR),
+        patch("app.investigation_objective.utc_now", return_value=ANCHOR),
+        patch("app.investigation_tools.utc_now", return_value=ANCHOR),
+    ):
+        yield
+
+
 TRAFFIC = {
     "stable_traffic",
     "failure_spike",
@@ -105,6 +119,9 @@ def prepare(db, finance, fixture, mutation, behavior):
         _mutate(tx, mutation)
     if fixture != "empty":
         finance.reconcile(MERCHANT)
+    if behavior == "scoped_reconciliation":
+        day = ANCHOR.date().isoformat()
+        finance.reconcile(MERCHANT, start=day, end=day)
     return FOREIGN if behavior == "foreign" else MERCHANT
 
 

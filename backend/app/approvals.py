@@ -62,8 +62,10 @@ def create_approval(conn, merchant, investigation_id, actor, proposal: Proposal,
     return approval_id
 
 
-def _public(row) -> dict:
+def _public(row, *, expiry_as_of: str | None = None) -> dict:
     public = dict(row)
+    if expiry_as_of and public["status"] in {"pending", "approved"} and public["expires_at"] <= expiry_as_of:
+        public["status"] = "expired"
     public.pop("merchant_id", None)
     public.pop("target_snapshot_json", None)
     for key in ("evidence_ids", "risks", "preconditions", "result"):
@@ -104,20 +106,24 @@ class Approvals:
         for row in expired:
             append_audit(conn, merchant, "approval_expired", "approval", row["id"], "system", stamp=stamp)
 
-    def list(self, merchant, limit=50, offset=0):
-        with self.db.transaction() as conn:
-            self._expire(conn, merchant, now_utc())
+    def list(self, merchant, limit=50, offset=0, *, read_only=False):
+        with self.db.transaction(write=not read_only) as conn:
+            stamp = now_utc()
+            if not read_only:
+                self._expire(conn, merchant, stamp)
             rows = conn.execute(
                 """SELECT * FROM approval_requests WHERE merchant_id = ?
                    ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?""",
                 (merchant, min(max(limit, 1), 250), max(offset, 0)),
             ).fetchall()
-        return [_public(row) for row in rows]
+        return [_public(row, expiry_as_of=stamp if read_only else None) for row in rows]
 
-    def get(self, merchant, approval_id):
-        with self.db.transaction() as conn:
-            self._expire(conn, merchant, now_utc(), approval_id)
-            return _public(self._row(conn, merchant, approval_id))
+    def get(self, merchant, approval_id, *, read_only=False):
+        with self.db.transaction(write=not read_only) as conn:
+            stamp = now_utc()
+            if not read_only:
+                self._expire(conn, merchant, stamp, approval_id)
+            return _public(self._row(conn, merchant, approval_id), expiry_as_of=stamp if read_only else None)
 
     def decide(self, merchant, approval_id, actor, decision):
         decisions = {

@@ -385,33 +385,43 @@ def merchant_findings(session: ToolSession, objective: str):
             )
     if objective == "reconciliation":
         recon = get("get_reconciliation_results")
+        record = (recon.data.get("record") or {}) if recon else {}
+        scope = recon.data.get("scope_date") if recon else None
+        if not scope and (window := record.get("window")):
+            scope = f"{window['start']} through {window['end']} (exclusive)"
         if recon and recon.data.get("found"):
-            record = recon.data["record"]
             count = record.get("discrepancy_count", 0)
             impact = record.get("impact_by_currency", {})
             impact_text = ", ".join(
                 f"{value:,} {currency} minor units" for currency, value in sorted(impact.items())
             )
-            scoped = recon.data.get("scope_date")
             statement = (
-                f"The latest reconciliation for {scoped} UTC recorded {count:,} discrepancies."
-                if scoped
+                f"The latest reconciliation for {scope} UTC recorded {count:,} discrepancies."
+                if scope
                 else f"The latest reconciliation run recorded {count:,} discrepancies."
             )
             if impact_text:
                 statement += f" It reported impact by currency of {impact_text}."
             findings.append(_finding("reconciliation_summary", "confirmed", statement, recon))
         elif recon:
-            scoped = recon.data.get("scope_date")
             statement = (
-                f"Run reconciliation for {scoped} UTC to collect evidence for that date."
-                if scoped
+                f"Run reconciliation for {scope} UTC to collect evidence for that window."
+                if scope
                 else "Run reconciliation to collect a comparison of payment, provider, settlement and ledger records."
             )
             findings.append(_finding("no_reconciliation_run", "insufficient_evidence", statement, recon))
     if objective == "merchant_analytics":
         failure = get("calculate_failure_rate")
         metrics = failure or get("get_merchant_metrics")
+        for tool, code, population, affected in (
+            ("get_failure_rate_by_window", "merchant_failure_rate", "payments", "failures"),
+            ("get_payment_method_metrics", "payment_method_failure_rates", "payments", "failures"),
+            ("get_settlement_delay_metrics", "settlement_delay_rates", "due settlements", "delays"),
+        ):
+            if window := get(tool):
+                return [_window_finding(window, code, population, affected, metrics)], None
+        if session.args.window:
+            return [], None
         if metrics:
             counts = metrics.data.get("record") or {}
             total, failed = counts.get("payments_count"), counts.get("failed_payments")
@@ -434,6 +444,25 @@ def merchant_findings(session: ToolSession, objective: str):
                     )
                 )
     return findings, None
+
+
+def _window_finding(evidence, code, population, affected, context):
+    rows = _records(evidence)
+    if not any(row["period"] == "current" and row["total"] for row in rows):
+        return _finding(
+            "empty_merchant_metrics", "insufficient_evidence",
+            f"There are no {population} recorded in the requested UTC window.", evidence,
+        )
+    statements = []
+    for row in rows:
+        scope = f"{row['dimension']} in " if row["dimension"] != "all" else ""
+        start, end = row["start"], row["end"]
+        rate = row["rate_bps"]
+        message = f"{row['affected']:,} {affected} across {row['total']:,} {population} ({rate // 100}.{rate % 100:02d}%)."
+        if not row["total"]:
+            message = f"no {population}."
+        statements.append(f"{scope}{start} to {end} UTC (exclusive) recorded {message}")
+    return _finding(code, "confirmed", " ".join(statements), evidence, context)
 
 
 def _compare_failure_trend(rows):

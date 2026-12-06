@@ -6,8 +6,8 @@ import pytest
 
 from app.db import Database
 from app.finance import Finance
-from app.investigation import Investigations, Report, WorkflowError
-from app.providers import ProviderFailure, ProviderResult, RemoteProvider, Selection
+from app.investigation import InvestigationLimits, Investigations, Report, WorkflowError
+from app.providers import ProviderFailure, ProviderResult, RemoteProvider, Selection, StructuredResult
 from app.workflow_store import list_audit
 
 
@@ -47,6 +47,8 @@ def test_seeded_investigation_is_evidence_grounded(service, number, prompt, prim
     assert all(set(row["evidence_ids"]).issubset(evidence_ids) for row in case["findings"])
     assert tool in {row["tool"] for row in case["tools"]}
     assert progress[0]["stage"] == "started" and progress[-1]["stage"] == "completed"
+    assert [event["decision"] for event in progress if event["stage"] == "decision"] == case["decisions"]
+    assert progress[-1]["termination_reason"] == case["termination_reason"] == "sufficient_evidence"
     assert len(
         [item for item in list_audit(db, "atlas") if item["event"] == "investigation_tool_called"]
     ) == len(case["tools"])
@@ -243,3 +245,56 @@ def test_remote_provider_payload_and_usage_with_fake_transport(monkeypatch, mode
 def test_remote_provider_configuration_missing_credentials():
     with pytest.raises(ProviderFailure, match="provider_not_configured"):
         RemoteProvider("openai", "fixture", None).select("plan", "merchant_analytics", [], {})
+
+
+def test_model_can_change_source_order_but_cannot_repeat_a_tool_or_invent_a_citation(service):
+    db, finance, _ = service
+
+    class Model:
+        name = "mock-model"
+
+        def complete(self, stage, context, schema, *, max_output_tokens):
+            if stage == "objective":
+                fields = {"objective": "payment_investigation", "payment_id": "PAY-1042",
+                          "settlement_id": None, "metric": "overview", "compare": False, "ambiguous": False}
+            elif stage == "decision":
+                options = context["allowed_tools"]
+                action = context["allowed_actions"][0]
+                tool = "compare_payment_records" if "get_payment_attempts" in options else next(iter(options), None)
+                fields = {"action": action, "tool": tool, "arguments": options.get(tool, {}).get("arguments") or
+                          {"gateway_id": None}, "purpose": "Read evidence", "evidence_ids": []}
+            else:
+                fields = {"lead_code": "gateway_timeout", "finding_codes": ["gateway_timeout"],
+                          "evidence_ids": ["E-invented"]}
+            return StructuredResult(schema.model_validate(fields), 30, 10)
+
+    case = Investigations(db, finance, Model()).run("atlas", "alice", "Why did PAY-1042 fail?")
+    assert [call["tool"] for call in case["tools"][:3]] == [
+        "get_payment", "compare_payment_records", "get_payment_attempts",
+    ]
+    assert case["decisions"][1]["source"] == "provider"
+    assert case["decisions"][2]["source"] == "fallback"
+    assert {item["error"] for item in case["provider_trace"]} >= {"duplicate_tool_call", "provider_unverified_report"}
+    assert case["findings"][0]["code"] == "gateway_timeout"
+
+
+def test_step_budget_saves_partial_report_without_proposal(service):
+    db, finance, _ = service
+    case = Investigations(db, finance, limits=InvestigationLimits(max_steps=1)).run(
+        "atlas", "alice", "Why did PAY-1042 fail?",
+    )
+    assert case["termination_reason"] == "step_budget_exhausted"
+    assert case["available_tools"] == ["get_payment_attempts", "compare_payment_records"]
+    assert case["execution"]["remaining_steps"] == 0 and case["approval_id"] is None
+
+
+def test_scoped_payment_method_analytics_followup_preserves_the_window(service):
+    _, finance, investigations = service
+    day = finance.payment("atlas", "PAY-1042")["created_at"][:10]
+    case = investigations.run("atlas", "alice", f"Compare failures by payment method on {day}")
+    assert case["findings"][0]["code"] == "payment_method_failure_rates"
+    assert case["evidence"][0]["tool"] == "get_payment_method_metrics"
+    assert {row["period"] for row in case["evidence"][0]["data"]["rows"]} == {"current", "previous"}
+    followup = investigations.run("atlas", "alice", "Show payment methods", prior_id=case["id"])
+    assert followup["time_scope"] == case["time_scope"]
+    assert followup["comparison_window"] == case["comparison_window"]

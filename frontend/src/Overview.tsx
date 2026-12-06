@@ -20,8 +20,8 @@ export function OverviewPage({ session }: { session: Session }) {
   return (
     <>
       <PageTitle title="Operations overview" description={`Monitor payments, settlements and operational risk for ${merchantNames[session.merchant]}.`}>
-        <Link to="/reconciliation" className="button secondary"><GitCompareArrows size={16} /> Reconcile</Link>
-        <Link to="/investigations" className="button primary"><Sparkles size={16} /> New investigation</Link>
+        <Link to="/reconciliation" className="button secondary"><GitCompareArrows size={16} />{session.read_only ? 'Reconciliation history' : 'Reconcile'}</Link>
+        <Link to="/investigations" className="button primary"><Sparkles size={16} />{session.read_only ? 'Saved investigations' : 'New investigation'}</Link>
       </PageTitle>
       {overview.isPending && <Loading />}
       {overview.isError && <ErrorState error={overview.error} retry={() => void overview.refetch()} />}

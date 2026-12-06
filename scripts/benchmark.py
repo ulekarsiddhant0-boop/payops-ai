@@ -8,6 +8,7 @@ import platform
 import statistics
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 
@@ -50,7 +51,8 @@ def measure(operation, count, concurrency=1):
 
 def run(size):
     with tempfile.TemporaryDirectory(prefix="payops-benchmark-") as work_dir:
-        app = create_app(Settings(database_url=str(Path(work_dir) / "bench.sqlite3"), auto_seed=False),
+        app = create_app(Settings(database_url=str(Path(work_dir) / "bench.sqlite3"), auto_seed=False,
+                                  investigations_per_minute=60),
                          provider=SimulatedProvider())
         with TestClient(app) as client:
             client.post("/api/session", json={"role": "admin"}).raise_for_status()
@@ -66,10 +68,16 @@ def run(size):
             }).raise_for_status(), 80, concurrency=8)
             reconciliation = measure(lambda: client.post("/api/reconciliation/runs", json={}).raise_for_status(), 12)
             reconciliation["records_per_second_at_median"] = round(size * 1000 / reconciliation["median_ms"], 2)
-            investigation = measure(lambda: client.post("/api/investigations", json={
-                "question": "Why did payment PAY-1042 fail?", "payment_id": "PAY-1042",
-            }).raise_for_status(), 25)
+            def investigate():
+                report = client.post("/api/investigations", json={
+                    "question": "Why did payment PAY-1042 fail?", "payment_id": "PAY-1042",
+                }).raise_for_status().json()
+                if report["status"] != "completed" or report["confidence"] != "confirmed":
+                    raise RuntimeError(f"Investigation did not confirm the fixture: {report['termination_reason']}")
+
+            investigation = measure(investigate, 25)
     report = {
+        "generated_at": datetime.now(UTC).isoformat(),
         "environment": {"platform": platform.platform(), "machine": platform.machine(),
                         "cpu": platform.processor(), "logical_cpu_count": os.cpu_count(),
                         "python": platform.python_version(), "database": "SQLite",
@@ -80,7 +88,8 @@ def run(size):
         "filtered_payments": filtered,
         "reconciliation": reconciliation,
         "investigation": investigation,
-        "limitations": "Fresh database, one merchant, simulated provider, no network latency, single local process.",
+        "limitations": ("Fresh database, one merchant, simulated provider, no network latency, single local process. "
+                        "The benchmark raises the investigation quota to 60 requests per minute."),
     }
     return report
 
@@ -88,7 +97,7 @@ def run(size):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--size", type=int, default=10_000, choices=range(48, 10_001), metavar="48–10000")
-    parser.add_argument("--output", type=Path, default=Path("docs/benchmark-results.json"))
+    parser.add_argument("--output", type=Path, default=Path("docs/benchmark-v2.json"))
     options = parser.parse_args()
     results = run(options.size)
     output = json.dumps(results, indent=2)

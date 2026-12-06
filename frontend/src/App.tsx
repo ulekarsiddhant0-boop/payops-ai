@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity, ArrowRightLeft, BadgeCheck, Boxes, ChevronDown, CircleDot, ClipboardList, CreditCard,
-  FlaskConical, LayoutDashboard, Menu, Moon, Settings, Sparkles, Sun, X,
+  FlaskConical, Gauge, LayoutDashboard, Menu, Moon, Settings, Sparkles, Sun, X,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
@@ -12,6 +12,7 @@ import { OverviewPage } from './Overview'
 import { PaymentsPage, ReconciliationPage, SettlementsPage } from './Financial'
 import { ApprovalsPage, AuditPage, InvestigationsPage } from './Investigations'
 import { AnomaliesPage, SettingsPage, SimulationPage } from './Operations'
+import { SystemHealthPage } from './SystemHealth'
 import { ErrorState, Loading, ToastProvider, useToast } from './ui'
 
 const groups = [
@@ -31,6 +32,7 @@ const groups = [
       { name: 'Investigations', path: '/investigations', icon: Sparkles },
       { name: 'Approvals', path: '/approvals', icon: BadgeCheck },
       { name: 'Audit log', path: '/audit', icon: ClipboardList },
+      { name: 'Evaluation & health', path: '/system', icon: Gauge },
     ],
   },
   {
@@ -106,7 +108,7 @@ function Workspace() {
         </div>
         <div className="sidebar-footer">
           <span className="sandbox-icon"><CircleDot size={16} /></span>
-          <span><strong>Sandbox mode</strong><small>Synthetic payment data</small></span>
+          <span><strong>{actor?.read_only ? 'Hosted demo' : 'Sandbox mode'}</strong><small>Synthetic payment data</small></span>
         </div>
       </aside>
       <div className="workspace">
@@ -122,14 +124,15 @@ function Workspace() {
             <button className="icon-button theme-button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
               {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
             </button>
-            <div className="topbar-separator" />
-            <div className="account-control">
+            {actor && <div className="topbar-separator" />}
+            {actor?.read_only && <span className="environment-badge">Read-only demo</span>}
+            {actor && !actor.read_only && <div className="account-control">
               <button className="account-button" aria-expanded={accountMenu} aria-controls="account-popover" onClick={() => setAccountMenu(!accountMenu)}>
-                <span className="avatar">{actor?.role === 'approver' ? 'AP' : actor?.role === 'admin' ? 'AD' : 'OA'}</span>
-                <span className="account-text"><strong>{actor ? roleNames[actor.role] : 'Demo operator'}</strong><small>Demo access</small></span>
+                <span className="avatar">{actor.role === 'approver' ? 'AP' : actor.role === 'admin' ? 'AD' : 'OA'}</span>
+                <span className="account-text"><strong>{roleNames[actor.role]}</strong><small>Demo access</small></span>
                 <ChevronDown size={14} />
               </button>
-              {accountMenu && actor && (
+              {accountMenu && (
                 <div className="account-popover" id="account-popover" onKeyDown={event => { if (event.key === 'Escape') setAccountMenu(false) }}>
                   <strong>Demo access</strong>
                   <label>Role
@@ -145,7 +148,7 @@ function Workspace() {
                   {changeSession.isError && <ErrorState error={changeSession.error} inline />}
                 </div>
               )}
-            </div>
+            </div>}
           </div>
         </header>
         <main className="main-content" id="main-content">
@@ -159,16 +162,18 @@ function Workspace() {
 }
 
 function WorkspaceRoutes({ session, theme, setTheme }: { session: Session; theme: Theme; setTheme: (theme: Theme) => void }) {
+  const readOnly = session.read_only ?? false
   return (
     <Routes>
       <Route path="/" element={<OverviewPage session={session} />} />
-      <Route path="/payments" element={<PaymentsPage />} />
-      <Route path="/reconciliation" element={<ReconciliationPage />} />
-      <Route path="/settlements" element={<SettlementsPage />} />
-      <Route path="/anomalies" element={<AnomaliesPage />} />
+      <Route path="/payments" element={<PaymentsPage readOnly={readOnly} />} />
+      <Route path="/reconciliation" element={<ReconciliationPage readOnly={readOnly} />} />
+      <Route path="/settlements" element={<SettlementsPage readOnly={readOnly} />} />
+      <Route path="/anomalies" element={<AnomaliesPage readOnly={readOnly} />} />
       <Route path="/investigations" element={<InvestigationsPage session={session} />} />
       <Route path="/approvals" element={<ApprovalsPage session={session} />} />
       <Route path="/audit" element={<AuditPage />} />
+      <Route path="/system" element={<SystemHealthPage />} />
       <Route path="/simulation" element={<SimulationPage session={session} />} />
       <Route path="/settings" element={<SettingsPage session={session} theme={theme} setTheme={setTheme} />} />
       <Route path="*" element={<Navigate to="/" replace />} />

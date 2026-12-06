@@ -1,6 +1,12 @@
 export type Role = 'analyst' | 'approver' | 'admin'
 export type Merchant = 'meridian' | 'northstar'
-export type Session = { role: Role; merchant: Merchant; actor: string }
+export type Session = {
+  role: Role
+  merchant: Merchant
+  actor: string
+  access_mode?: 'local' | 'hosted_readonly'
+  read_only?: boolean
+}
 export type RecordData = Record<string, unknown>
 export type Page<T> = { items: T[]; total: number; limit: number; offset: number }
 
@@ -77,6 +83,7 @@ export type Reconciliation = {
 export type AgentEvidence = {
   id: string
   tool: string
+  title?: string
   record_id: string | null
   data: unknown
 }
@@ -88,6 +95,46 @@ export type AgentTool = {
   error: string | null
   attempt: number
   evidence_ids: string[]
+  arguments?: RecordData
+}
+
+export type InvestigationDecision = {
+  step: number
+  action: string
+  tool?: string | null
+  purpose: string
+  evidence_ids: string[]
+  source: string
+}
+
+export type InvestigationHypothesis = {
+  code: string
+  status: string
+  supporting_evidence_ids: string[]
+  contradicting_evidence_ids: string[]
+  missing_information: string[]
+}
+
+type InvestigationExecution = {
+  elapsed_ms: number
+  steps: number
+  remaining_steps: number
+  provider_calls: number
+  remaining_provider_calls: number
+  input_tokens: number | null
+  output_tokens: number | null
+  remaining_provider_tokens?: number | null
+  model: string | null
+  fallback: boolean
+}
+
+export type ProviderTrace = {
+  stage: string
+  provider: string
+  status: string
+  error?: string | null
+  input_tokens?: number | null
+  output_tokens?: number | null
 }
 
 export type Investigation = {
@@ -102,7 +149,19 @@ export type Investigation = {
   tools: AgentTool[]
   approval_id: string | null
   objective: string | null
+  settlement_id?: string | null
+  scope_date?: string | null
   provider: string
+  provider_trace?: ProviderTrace[]
+  decisions?: InvestigationDecision[]
+  hypotheses?: InvestigationHypothesis[]
+  termination_reason?: string | null
+  clarification_question?: string | null
+  missing_information?: string[]
+  affected_transactions?: string[]
+  financial_exposure?: { by_currency: Record<string, number>; evidence_ids: string[] } | null
+  execution?: InvestigationExecution | null
+  recommendations?: string[]
   created_at: string
   completed_at: string | null
 }
@@ -169,6 +228,31 @@ export type Overview = {
   reconciliation: Reconciliation | null
   active_investigations: number
   agent_activity: Investigation[]
+}
+
+export type EvaluationRun = {
+  id: string
+  generated_at: string
+  mode: string
+  model: string | null
+  scenario_count: number
+  root_correct: number
+  citation_correct: number
+  task_complete: number
+  policy_compliance: number
+  unsupported_claims: number
+  median_ms: number
+  p95_ms: number
+  token_consumption: number | null
+  baseline_correct: number | null
+  multisource_correct: number | null
+}
+
+export type SystemReport = {
+  evaluation_runs: EvaluationRun[]
+  database: { ready: boolean }
+  ledger: { ready: boolean; mode: string; coverage: RecordData }
+  recent_agent_failures: number | null
 }
 
 type RequestOptions = { method?: 'GET' | 'POST'; data?: unknown; signal?: AbortSignal }
@@ -240,7 +324,15 @@ export async function getSession() {
 }
 
 export type InvestigationRequest = { question: string; payment_id?: string; prior_id?: string }
-export type InvestigationProgress = { status?: string; id?: string; stage?: string; tool?: string | RecordData; [key: string]: unknown }
+export type InvestigationProgress = {
+  status?: string
+  id?: string
+  stage?: string
+  objective?: string
+  tool?: string | AgentTool
+  decision?: InvestigationDecision
+  termination_reason?: string
+}
 
 export async function streamInvestigation(data: InvestigationRequest, onProgress: (event: InvestigationProgress) => void) {
   let response: Response

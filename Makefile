@@ -22,6 +22,7 @@ test-e2e: build
 
 evaluate:
 	$(PYTHON) -m evaluations.run
+	$(PYTHON) -m evaluations.v2
 
 benchmark:
 	$(PYTHON) scripts/benchmark.py

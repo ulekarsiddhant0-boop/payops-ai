@@ -25,22 +25,33 @@ docker compose ps
 
 The generator creates disposable, random, synthetic credentials in an ignored file on first run. The Compose database uses separate roles and databases for the two services. The Go image fetches the pinned upstream commit and applies its own schema migrations. The application automatically migrates and inserts demo rows. Only the PayOps interface binds to host loopback. The startup does require image and package downloads. Existing PostgreSQL volumes retain their initialized credentials. Keep the generated environment file alongside its volume.
 
+Open `http://127.0.0.1:8000` and check **Evaluation & health** for ledger coverage and evaluation results. On a fresh disposable stack, the following smoke test exercises a real journal read, an investigation, human approval, and a clean reconciliation rerun. It executes the synthetic settlement retry for `PAY-1043`, so start with a fresh fixture before running it again. Set `--url` to your loopback origin if you changed `PAYOPS_PORT`.
+
+```shell
+docker compose config --quiet
+python scripts/compose_smoke.py
+```
+
+The `compose` job in [Verify PayOps AI](../.github/workflows/verify.yml) builds both images, runs the smoke test, and tears down its disposable stack.
+
 For a manually managed database set `PAYOPS_DATABASE_URL` to a PostgreSQL DSN for a dedicated PayOps schema. Set the ledger URL and both ledger tokens through environment variables to configure integration and optional demo provisioning. `PAYOPS_AUTO_SEED=false` disables startup seeding. Use `python -m app.cli migrate` with `PYTHONPATH=backend`. To generate a 10,000-row dataset, choose a fresh database and run `python -m app.cli seed --count 10000` before startup.
 
-## Hosted deployment boundary
+## Shared synthetic preview
 
-This setup is for isolated synthetic review. Before shared access, integrate authenticated identities and enforce membership server-side, disable self-selected demo roles, configure TLS and secure cookies, define data retention and backups, and restrict the upstream service and provisioning token. In a TLS reverse proxy deployment set `PAYOPS_PUBLIC_ORIGIN` to the exact browser origin and set `PAYOPS_SECURE_COOKIE=true`. Check the upstream license before redistributing an image containing its binary.
+For a shared synthetic preview, prepare a disposable database locally with any reports and approved demonstration cases you want reviewers to inspect. Run the preview behind a TLS reverse proxy on that database. Set `PAYOPS_ACCESS_MODE=hosted_readonly`, `PAYOPS_PUBLIC_ORIGIN` to the exact HTTPS browser origin, `PAYOPS_SECURE_COOKIE=true`, and `PAYOPS_SESSION_KEY` to a persistent random secret of at least 32 bytes. The app creates a fixed Meridian Commerce viewer session and rejects investigation starts, role changes, and financial writes. Keep `PAYOPS_AI_PROVIDER=simulated` for the synthetic preview.
 
-Use `/health` for liveness and `/ready` for service dependencies. Requests return an `X-Request-ID`. Logs include method, route template, duration, status and request ID. Application and ledger migrations have separate owners. Recover from upstream timeouts by retrying reads or replaying a seed under the stable upstream keys. Re-run reconciliation after an approved correction.
+The API defaults to 120 requests per minute per client in hosted mode and 15 investigation starts per minute per client in local mode. The counters are per application process. Set `PAYOPS_HOSTED_REQUESTS_PER_MINUTE` and `PAYOPS_INVESTIGATIONS_PER_MINUTE` to tune the two limits. Configure the proxy to replace forwarded client headers, and trust forwarded addresses only from your proxy. For non-synthetic workspaces, add authenticated identities and enforce membership server-side.
+
+Use `/health` for liveness and `/ready` for service dependencies. Requests return an `X-Request-ID`. Logs include method, route template, duration, status and request ID. Application and ledger migrations have separate owners. After an upstream outage, the local administrator can retry pending links with `POST /api/ledger/recover` in the local API docs using an administrator session. Startup also retries pending links when auto-seeding is enabled. Recovery replays the stable upstream keys. Rerun reconciliation after an approved correction.
 
 ## Verify the Go integration on a compatible host
 
 The Go service needs a dedicated synthetic PostgreSQL database. From an upstream checkout at the pinned revision, apply migrations with `go run ./cmd/migrate` and start the API with `go run ./cmd/server`. Set `DATABASE_URL`, `LEDGER_ADDR`, `LEDGER_API_TOKEN` and `LEDGER_ADMIN_TOKEN` in that terminal. Use distinct disposable tokens and a loopback address.
 
-In PayOps, set `PAYOPS_TEST_LEDGER_URL`, `PAYOPS_TEST_LEDGER_CLIENT_TOKEN` and `PAYOPS_TEST_LEDGER_ADMIN_TOKEN` for that test service. Run the two live-ledger tests from the repository root.
+In PayOps, set `PAYOPS_TEST_LEDGER_URL`, `PAYOPS_TEST_LEDGER_CLIENT_TOKEN` and `PAYOPS_TEST_LEDGER_ADMIN_TOKEN` for that test service. Run the three live-ledger tests from the repository root.
 
 ```shell
-python -m pytest backend/tests/test_api.py -k 'live_go_ledger or with_real_ledger_evidence'
+python -m pytest backend/tests/test_api.py -k 'live_go_ledger or with_real_ledger_evidence or lost_committed_go_response'
 ```
 
-The tests check concurrent posting replay, both actual journal sides, retrieved investigation evidence, the approval and correction workflow, and the clean reconciliation rerun.
+The tests check concurrent posting replay, both journal sides, coverage for 24 real links, recovery after a committed Go response is lost, and the investigation through clean reconciliation.

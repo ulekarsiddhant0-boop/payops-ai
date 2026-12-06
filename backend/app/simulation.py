@@ -15,6 +15,7 @@ SCENARIOS = {
     "authorization_without_capture": "Authorization without capture",
     "duplicate_webhook": "Duplicate webhook",
     "delayed_settlement": "Delayed settlement",
+    "failed_settlement": "Failed settlement",
     "missing_settlement": "Missing settlement",
     "incorrect_settlement_amount": "Incorrect settlement amount",
     "partial_refund": "Partial refund discrepancy",
@@ -182,8 +183,8 @@ def add_payment(
     settlement_id = f"STL-{suffix}"
     batch = f"BAT-{when:%Y%m%d}"
     due = when + (timedelta(minutes=15) if scenario == "delayed_settlement" else timedelta(days=1))
-    settlement_status = "delayed" if scenario == "delayed_settlement" else "settled"
-    settled = None if settlement_status == "delayed" else iso(when + timedelta(seconds=4))
+    settlement_status = {"delayed_settlement": "delayed", "failed_settlement": "failed"}.get(scenario, "settled")
+    settled = iso(when + timedelta(seconds=4)) if settlement_status == "settled" else None
     settlement_currency = "USD" if scenario == "currency_mismatch" else currency
     if settlement_currency != currency:
         batch += "-USD"

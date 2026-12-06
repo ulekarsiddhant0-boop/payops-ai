@@ -6,6 +6,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { api, post, queryString } from './api'
 import type { Discrepancy, Page, Payment, PaymentDetail, Reconciliation, ReconciliationFilters, RecordData, Settlement } from './api'
 import { count, dateTime, merchantNames, money, shortId, textField, titleCase } from './format'
+import { ledgerProvenance } from './InvestigationTrace'
 import { InvestigateLink } from './Overview'
 import { Busy, Drawer, Empty, ErrorState, Fields, JsonRecord, Loading, PageTitle, Pagination, Panel, RecordLink, Status, Table, useToast } from './ui'
 
@@ -23,7 +24,7 @@ function requestedPage(value: string | null) {
   return Number.isSafeInteger(page) && page > 0 ? page : 1
 }
 
-export function PaymentsPage() {
+export function PaymentsPage({ readOnly }: { readOnly: boolean }) {
   const [params, setParams] = useSearchParams()
   const limit = 15
   const page = requestedPage(params.get('page'))
@@ -75,7 +76,7 @@ export function PaymentsPage() {
           </>
         )}
       </Panel>
-      {id && <PaymentDrawer key={id} id={id} close={() => update({ payment: undefined })} />}
+      {id && <PaymentDrawer key={id} id={id} close={() => update({ payment: undefined })} readOnly={readOnly} />}
     </>
   )
 }
@@ -95,12 +96,13 @@ function EventTimeline({ records }: { records: RecordData[] }) {
   )
 }
 
-function PaymentDrawer({ id, close }: { id: string; close: () => void }) {
+function PaymentDrawer({ id, close, readOnly }: { id: string; close: () => void; readOnly: boolean }) {
   const payment = useQuery({
     queryKey: ['payment', id],
     queryFn: ({ signal }) => api<PaymentDetail>(`/payments/${encodeURIComponent(id)}`, { signal }),
   })
   const data = payment.data
+  const ledgerSource = ledgerProvenance(data?.ledger)
   return (
     <Drawer title={id} label="Payment details" close={close}>
       {payment.isPending && <Loading compact />}
@@ -113,14 +115,14 @@ function PaymentDrawer({ id, close }: { id: string; close: () => void }) {
             ['Created', `${dateTime(data.created_at)} UTC`], ['Ledger reference', data.ledger_ref ?? 'Unavailable'],
             ['Refunded', money(data.refunded_minor, data.currency)],
           ]} />
-          <InvestigateLink primary payment={id} question={`Investigate payment ${id}`}>Investigate with AI</InvestigateLink>
+          {!readOnly && <InvestigateLink primary payment={id} question={`Investigate payment ${id}`}>Investigate with AI</InvestigateLink>}
           <div className="detail-section"><h3>Webhook timeline</h3><EventTimeline records={data.events} /></div>
           {data.settlements.length > 0 && <div className="detail-section"><h3>Settlement records</h3><div className="inline-tags">{data.settlements.map(settlement => <RecordLink key={settlement.id} to={`/settlements?settlement=${settlement.id}`} id={settlement.id} />)}</div></div>}
           <div className="detail-section evidence-details">
             <details><summary>Payment attempts <span>{data.attempts.length}</span></summary><JsonRecord data={data.attempts} /></details>
             <details><summary>Provider records <span>{data.provider_records.length}</span></summary><JsonRecord data={data.provider_records} /></details>
             <details><summary>Refund history <span>{data.refunds.length}</span></summary><JsonRecord data={data.refunds} /></details>
-            <details><summary>Ledger evidence</summary><JsonRecord data={data.ledger} /></details>
+            <details><summary>Ledger evidence {ledgerSource && <Status value={ledgerSource.status} label={ledgerSource.label} />}</summary><JsonRecord data={data.ledger} /></details>
           </div>
         </>
       )}
@@ -128,7 +130,7 @@ function PaymentDrawer({ id, close }: { id: string; close: () => void }) {
   )
 }
 
-export function SettlementsPage() {
+export function SettlementsPage({ readOnly }: { readOnly: boolean }) {
   const [params, setParams] = useSearchParams()
   const id = params.get('settlement')
   const page = requestedPage(params.get('page'))
@@ -168,12 +170,12 @@ export function SettlementsPage() {
           <Pagination page={page} limit={settlements.data.limit} total={settlements.data.total} setPage={value => update({ page: String(value) })} />
         </>}
       </Panel>
-      {id && <SettlementDrawer key={id} id={id} close={() => update({ settlement: undefined })} />}
+      {id && <SettlementDrawer key={id} id={id} close={() => update({ settlement: undefined })} readOnly={readOnly} />}
     </>
   )
 }
 
-function SettlementDrawer({ id, close }: { id: string; close: () => void }) {
+function SettlementDrawer({ id, close, readOnly }: { id: string; close: () => void; readOnly: boolean }) {
   const settlement = useQuery({ queryKey: ['settlement', id], queryFn: ({ signal }) => api<Settlement>(`/settlements/${encodeURIComponent(id)}`, { signal }) })
   const record = settlement.data
   return (
@@ -191,7 +193,7 @@ function SettlementDrawer({ id, close }: { id: string; close: () => void }) {
             ['Due', `${dateTime(record.due_at)} UTC`],
             ['Settled', record.settled_at ? `${dateTime(record.settled_at)} UTC` : '—'],
           ]} />
-          <InvestigateLink primary payment={record.payment_id} question={`Why is settlement ${id} for ${record.payment_id} delayed or unmatched?`}>Investigate settlement</InvestigateLink>
+          {!readOnly && <InvestigateLink primary payment={record.payment_id} question={`Why is settlement ${id} for ${record.payment_id} delayed or unmatched?`}>Investigate settlement</InvestigateLink>}
           <div className="detail-section"><h3>Settlement timeline</h3><ol className="timeline">
             <li><strong>Record created</strong><small>{dateTime(record.created_at)} UTC</small></li>
             <li><strong>Expected settlement</strong><small>{dateTime(record.due_at)} UTC</small></li>
@@ -203,7 +205,7 @@ function SettlementDrawer({ id, close }: { id: string; close: () => void }) {
   )
 }
 
-export function ReconciliationPage() {
+export function ReconciliationPage({ readOnly }: { readOnly: boolean }) {
   const [params, setParams] = useSearchParams()
   const [filters, setFilters] = useState<ReconciliationFilters>({})
   const [filterError, setFilterError] = useState('')
@@ -247,7 +249,7 @@ export function ReconciliationPage() {
       <PageTitle title="Reconciliation" description="Compare payment, provider, settlement and ledger records using deterministic rules.">
         {runId && <a className="button secondary" href={`/api/reconciliation/runs/${encodeURIComponent(runId)}/export`} download><ArrowDownToLine size={16} /> Export CSV</a>}
       </PageTitle>
-      <Panel className="stack-panel" title="Run reconciliation" description="Leave filters blank to scan the current merchant dataset.">
+      {!readOnly && <Panel className="stack-panel" title="Run reconciliation" description="Leave filters blank to scan the current merchant dataset.">
         <form className="recon-form" onSubmit={start}>
           <label>Start date<input type="date" value={filters.start ?? ''} onChange={event => setFilters({ ...filters, start: event.target.value })} /></label>
           <label>End date<input type="date" value={filters.end ?? ''} onChange={event => setFilters({ ...filters, end: event.target.value })} /></label>
@@ -257,10 +259,10 @@ export function ReconciliationPage() {
         </form>
         {filterError && <ErrorState inline error={new Error(filterError)} />}
         {execute.isError && <ErrorState error={execute.error} inline />}
-      </Panel>
+      </Panel>}
       {history.isPending && <Loading compact />}
       {history.isError && <ErrorState error={history.error} retry={() => void history.refetch()} />}
-      {!history.isPending && !history.isError && !runId && <Panel title="Reconciliation history"><Empty title="No reconciliation runs" description="Start a run to see match rates and discrepancies." /></Panel>}
+      {!history.isPending && !history.isError && !runId && <Panel title="Reconciliation history"><Empty title="No reconciliation runs" description={readOnly ? 'Saved runs will appear here.' : 'Start a run to see match rates and discrepancies.'} /></Panel>}
       {runId && run.isPending && <Loading />}
       {run.isError && <ErrorState error={run.error} retry={() => void run.refetch()} />}
       {data && <>
@@ -297,7 +299,7 @@ export function ReconciliationPage() {
           ['Settlement', selected.settlement_id ? <RecordLink to={`/settlements?settlement=${selected.settlement_id}`} id={selected.settlement_id} /> : '—'],
         ]} />
         <div className="comparison"><section><h3>Expected record</h3><JsonRecord data={selected.expected} /></section><section><h3>Actual record</h3><JsonRecord data={selected.actual} /></section></div>
-        <InvestigateLink primary payment={selected.payment_id} question={`Investigate the ${titleCase(selected.kind).toLowerCase()} reconciliation discrepancy${selected.payment_id ? ` for ${selected.payment_id}` : ''}`}>Investigate discrepancy</InvestigateLink>
+        {!readOnly && <InvestigateLink primary payment={selected.payment_id} question={`Investigate the ${titleCase(selected.kind).toLowerCase()} reconciliation discrepancy${selected.payment_id ? ` for ${selected.payment_id}` : ''}`}>Investigate discrepancy</InvestigateLink>}
       </Drawer>}
     </>
   )

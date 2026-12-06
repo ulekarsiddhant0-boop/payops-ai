@@ -11,7 +11,7 @@ import { count, dateLabel, dateTime, merchantNames, numberField, roleNames, text
 import { InvestigateLink } from './Overview'
 import { Busy, Confirm, Empty, ErrorState, Fields, JsonRecord, Loading, PageTitle, Panel, Status, TextLink, useToast } from './ui'
 
-export function AnomaliesPage() {
+export function AnomaliesPage({ readOnly }: { readOnly: boolean }) {
   const [severity, setSeverity] = useState('')
   const anomalies = useQuery({ queryKey: ['anomalies'], queryFn: ({ signal }) => api<Anomaly[]>('/anomalies', { signal }) })
   const data = anomalies.data?.filter(item => !severity || item.severity === severity)
@@ -26,13 +26,13 @@ export function AnomaliesPage() {
       {anomalies.isPending && <Loading />}
       {anomalies.isError && <ErrorState error={anomalies.error} retry={() => void anomalies.refetch()} />}
       {data?.length ? (
-        <div className="anomaly-grid">{data.map(item => <AnomalyPanel key={item.id} anomaly={item} />)}</div>
+        <div className="anomaly-grid">{data.map(item => <AnomalyPanel key={item.id} anomaly={item} readOnly={readOnly} />)}</div>
       ) : data && <Panel title="Detected signals"><Empty title="No matching anomalies" description="Signals appear once merchant activity exceeds a detection threshold." action={<TextLink to="/simulation">Open Simulation Lab</TextLink>} /></Panel>}
     </>
   )
 }
 
-function AnomalyPanel({ anomaly }: { anomaly: Anomaly }) {
+function AnomalyPanel({ anomaly, readOnly }: { anomaly: Anomaly; readOnly: boolean }) {
   return (
     <Panel title={titleCase(anomaly.kind)} description={merchantNames[anomaly.merchant_id] ?? anomaly.merchant_id} action={<Status value={anomaly.severity} />}>
       <div className="anomaly-content">
@@ -55,7 +55,7 @@ function AnomalyPanel({ anomaly }: { anomaly: Anomaly }) {
             </LineChart>
           </ResponsiveContainer>
         </div>}
-        <InvestigateLink payment={anomaly.payment_id} question={`Investigate the ${titleCase(anomaly.kind).toLowerCase()} anomaly${anomaly.payment_id ? ` for ${anomaly.payment_id}` : ''}`}>Investigate anomaly</InvestigateLink>
+        {!readOnly && <InvestigateLink payment={anomaly.payment_id} question={`Investigate the ${titleCase(anomaly.kind).toLowerCase()} anomaly${anomaly.payment_id ? ` for ${anomaly.payment_id}` : ''}`}>Investigate anomaly</InvestigateLink>}
       </div>
     </Panel>
   )
@@ -69,6 +69,7 @@ function displaySignal(value: number, unit?: string) {
 
 const scenarios = [
   ['delayed_settlement', 'Produce a capture with a settlement past its expected arrival time.'],
+  ['failed_settlement', 'Generate a failed provider settlement for approval-gated retry.'],
   ['failure_spike', 'Generate a cluster of failed attempts for the anomaly detector.'],
   ['missing_settlement', 'Omit the settlement record for a captured payment.'],
   ['incorrect_settlement_amount', 'Generate a settlement whose amount differs from the expected amount.'],
@@ -98,7 +99,7 @@ export function SimulationPage({ session }: { session: Session }) {
   const [size, setSize] = useState('250')
   const [result, setResult] = useState<SimulationResult | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
-  const admin = session.role === 'admin'
+  const admin = !session.read_only && session.role === 'admin'
   const queryClient = useQueryClient()
   const toast = useToast()
   async function refresh() {
@@ -126,6 +127,14 @@ export function SimulationPage({ session }: { session: Session }) {
     event.preventDefault()
     generate.mutate(false)
   }
+  if (session.read_only) return (
+    <>
+      <PageTitle title="Simulation Lab" description="The sandbox runs on synthetic merchant records." />
+      <Panel title="Hosted demo access">
+        <Empty title="Read-only workspace" description="Inspect the existing synthetic data from Payments or Reconciliation." action={<TextLink to="/payments">Open payments</TextLink>} />
+      </Panel>
+    </>
+  )
   return (
     <>
       <PageTitle title="Simulation Lab" description="Generate reproducible financial records and inject controlled incidents into the sandbox." />
@@ -185,10 +194,10 @@ export function SettingsPage({ session, theme, setTheme }: { session: Session; t
     <>
       <PageTitle title="Settings" description="View the demo configuration and manage your display preference." />
       <div className="workspace-grid simulation-grid">
-        <Panel title="Workspace access" description="The access menu switches between signed, merchant-scoped demo roles.">
+        <Panel title="Workspace access" description={session.read_only ? 'Hosted visitors can inspect saved sandbox data.' : 'Local role switching applies to the synthetic reviewer workspace.'}>
           <div className="operations-form">
             <Fields values={[
-              ['Merchant', merchantNames[session.merchant]], ['Role', roleNames[session.role]], ['Actor', session.actor], ['Environment', titleCase(mode)],
+              ['Merchant', merchantNames[session.merchant]], ['Access', session.read_only ? 'Hosted read-only' : roleNames[session.role]], ['Actor', session.actor], ['Environment', titleCase(mode)],
             ]} />
           </div>
         </Panel>
@@ -210,7 +219,7 @@ export function SettingsPage({ session, theme, setTheme }: { session: Session; t
               ['Mode', titleCase(textField(data.provider_mode ?? configuration.status ?? data.provider_status))],
               ['Availability', titleCase(textField(data.provider_status ?? configuration.status))],
               ['Ledger mode', titleCase(textField(data.ledger_mode))],
-              ['Ledger coverage', typeof data.ledger_coverage === 'string' ? data.ledger_coverage : data.ledger_coverage ? <JsonRecord data={data.ledger_coverage} /> : '—'],
+              ['Ledger coverage', <TextLink to="/system">View coverage</TextLink>],
             ]} />
             {providerName.toLowerCase().includes('simulat') && <p className="muted">Reports come from the deterministic simulator.</p>}
           </div>}
