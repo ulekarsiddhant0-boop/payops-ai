@@ -50,6 +50,11 @@ class Database:
         raw.row_factory = sqlite3.Row
         raw.execute("PRAGMA foreign_keys = ON")
         raw.execute("PRAGMA busy_timeout = 15000")
+        if not self.shared_memory:
+            # WAL-safe durability with dramatically lower fsync overhead on local SQLite.
+            raw.execute("PRAGMA synchronous = NORMAL")
+            raw.execute("PRAGMA temp_store = MEMORY")
+            raw.execute("PRAGMA cache_size = -65536")
         return raw
 
     def _postgres_pool(self) -> ConnectionPool:
