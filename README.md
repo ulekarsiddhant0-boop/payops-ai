@@ -1,109 +1,134 @@
 # PayOps AI
 
-PayOps AI is an agentic payment operations workspace built for the Razorpay AI Builders initiative with Codex assistance. It helps an operator follow a synthetic payment incident from a deterministic discrepancy or anomaly through an evidence-backed investigation, human approval, and an audited resolution.
+**Agentic Payment Operations & Reconciliation Platform**
 
-**Synthetic demo.** All payments, merchants, customers, settlement retries and accounting postings are simulated. The default investigation provider is deterministic and labeled **Simulated**.
+PayOps AI compares payment, provider, settlement, and ledger records to detect discrepancies. A bounded investigation gathers merchant-scoped evidence, and an operator approves eligible simulated corrections. Each step leaves an audit trail.
 
-![PayOps AI operations overview in the running synthetic workspace](docs/screenshots/overview.png)
+[![Verify PayOps AI](https://github.com/ulekarsiddhant0-boop/payops-ai/actions/workflows/verify.yml/badge.svg)](https://github.com/ulekarsiddhant0-boop/payops-ai/actions/workflows/verify.yml)
+[![Backend: FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)](backend/requirements.txt)
+[![Frontend: React](https://img.shields.io/badge/frontend-React-149ECA)](frontend/package.json)
+[![Go Ledger Engine](https://img.shields.io/badge/ledger-Go%20Ledger%20Engine-00ADD8)](services/ledger/Dockerfile)
+[![Database: PostgreSQL](https://img.shields.io/badge/database-PostgreSQL-4169E1)](docker-compose.yml)
 
-## Start the demo
+## Product Demo
 
-Run from this repository with Python 3.13 and Node 22.12 or newer. On Windows, activate with `./.venv/Scripts/Activate.ps1` in place of the POSIX activation line.
+**[Open the live PayOps AI demo](https://payops-ai-demo.onrender.com/)** · **[Full Product Walkthrough (7 min 41 sec)](https://youtu.be/bMcme8iQKD8)**
 
-```shell
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install -r backend/requirements-dev.txt
-npm --prefix frontend ci
-npm --prefix frontend run build
-python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
-```
+Watch the complete end-to-end PayOps AI product walkthrough, demonstrating financial discrepancy detection, adaptive investigations, evidence-backed recommendations, human-approved corrective actions, reconciliation verification, auditability, and engineering evaluation.
 
-Open [PayOps AI](http://127.0.0.1:8000). The default demo initializes SQLite and seeds two merchants. The app starts as a Meridian Commerce analyst. Settings lets a reviewer switch to Approver or Administrator. The reviewer build uses synthetic demo identities, with merchant- and role-scoped checks enforced by the API.
+[![Play the PayOps AI full product walkthrough on YouTube](https://i.ytimg.com/vi/bMcme8iQKD8/maxresdefault.jpg)](https://youtu.be/bMcme8iQKD8)
 
-On Windows PowerShell start an existing build with `./scripts/Start-Demo.ps1`. The script supports the workspace's portable Python dependencies when they are available. For Compose with PostgreSQL and the original Go ledger, generate a local environment file and build the stack.
+[Reviewer demo](#reviewer-demo) · [Quick start](#quick-start) · [Quick product walkthrough](#quick-product-walkthrough) · [Verification](#engineering-verification) · [Documentation](#documentation)
+
+## Reviewer demo
+
+The interactive demo gives each browser a temporary Meridian Commerce workspace with synthetic financial records, a simulated investigation provider, and fixture ledger evidence.
+
+1. Open **Reconciliation**, enter `PAY-1043` in **Payment ID**, and select **Start run**.
+2. Open **Delayed Settlement**, select **Investigate discrepancy**, and start the investigation. Review the retrieved evidence, decision timeline, hypotheses, and proposed settlement retry.
+3. Use **Demo access** to switch to **Approver**. Open the proposal in **Approvals**, approve it, and execute the simulated retry.
+4. Rerun reconciliation for `PAY-1043` and check that the run finds no discrepancies. Open **Audit log** for the correction history and **Evaluation & health** for engineering results.
+
+Use **Restart demo** to restore fresh synthetic records. On Render Free, the app can take about a minute to wake after 15 minutes of inactivity. A service restart, redeploy, or spin-down clears the temporary workspaces. [Render deployment](docs/DEPLOYMENT.md#interactive-demo-on-render) · [Render Free limits](https://render.com/docs/free)
+
+![PayOps AI operations dashboard showing payment trends, settlement health, and the operations queue](docs/screenshots/overview.png)
+
+## Quick start
+
+Run from the repository root. Once the server is ready, open [the local workspace at port 8000](http://127.0.0.1:8000).
+
+### Docker Compose
+
+Requires Python 3.13 and Docker Engine with Compose. This setup starts PayOps, PostgreSQL, and the pinned Go Ledger Engine.
 
 ```shell
 python scripts/create_demo_env.py
 docker compose up --build --wait
 ```
 
-See [deployment and environment configuration](docs/DEPLOYMENT.md).
+On first run, the generator writes disposable demo credentials to an ignored local `.env`. The default stack seeds synthetic records and uses the **Simulated** investigation provider. [Deployment and smoke test](docs/DEPLOYMENT.md#compose-with-go-ledger-engine-and-postgresql)
 
-## Reviewer journey
+### Local Windows setup
 
-1. Open **Reconciliation** and run a comparison for `PAY-1043`.
-2. Investigate its delayed settlement. Review payment, settlement, and ledger evidence produced by actual tool calls.
-3. Open the proposal. Switch to Approver, approve the retry, and execute it.
-4. Rerun the same reconciliation scope and inspect the audit trail.
-5. Search **Payments** for `PAY-1042` to investigate a gateway timeout or open **Anomalies** for the broader failure pattern.
-6. Open **Evaluation & health** to compare the recorded evaluation runs and check ledger coverage.
+Requires Python 3.13 and Node.js 22.12 or newer. Run these commands in PowerShell.
 
-[Two-to-three-minute demo script](docs/DEMO_SCRIPT.md) · [Workspace walkthrough](docs/PRODUCT_WALKTHROUGH.md)
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements-dev.txt
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+```
 
-Screens from the running demo include [an investigation with evidence](docs/screenshots/investigation.png), [a scoped reconciliation run](docs/screenshots/reconciliation.png), [a pending settlement retry](docs/screenshots/approval.png), and [light mode on mobile](docs/screenshots/mobile-light.png).
+Local startup migrates SQLite and seeds two merchants with fixture ledger evidence. After building the frontend, `.\scripts\Start-Demo.ps1` can launch the same workspace. [Local setup and POSIX commands](docs/DEPLOYMENT.md#local-demo)
 
-## System design
+## Quick product walkthrough
+
+Start in a fresh Meridian Commerce workspace as an **Operations analyst**.
+
+1. In **Reconciliation**, enter `PAY-1043` in **Payment ID**, select **Start run**, and open **Delayed Settlement**.
+2. Select **Investigate discrepancy** and **Start investigation**. Review **Retrieved evidence**, **Decision timeline**, and **Hypotheses**. Compose can verify this payment against a live Go journal.
+3. Open **Review proposed action** and check the **Retry Settlement** impact and preconditions. Close the proposal, switch to **Approver** using **Demo access**, and reopen it in **Approvals**. Approve it, then execute the simulated retry.
+4. Rerun reconciliation for `PAY-1043` and check for **No discrepancies in this run**. Open **Audit log** to trace the approval and execution.
+5. In **Payments**, open `PAY-1042` and select **Investigate with AI**, then **Start investigation**. The report cites a gateway timeout and proposes **Flag Payment** for review.
+
+[Workspace walkthrough](docs/PRODUCT_WALKTHROUGH.md) · [V2 product screenshots](docs/PRODUCT_WALKTHROUGH.md#v2-screenshots)
+
+## System architecture
+
+React and TypeScript use a same-origin FastAPI API. Reconciliation compares records in integer currency minor units and stores scoped snapshots. Compose uses separate PostgreSQL databases for PayOps and the Go Ledger Engine. PayOps verifies double-entry journals through the ledger's HTTP API and uses durable intents and idempotent replay to recover from lost responses. [System diagrams and financial invariants](docs/ARCHITECTURE.md)
 
 ```mermaid
-flowchart LR
-    Browser[React workspace] --> API[FastAPI]
-    API --> Core[Finance and reconciliation]
-    API --> Agent[Bounded investigation]
-    Agent --> Core
-    Agent --> Approval[Approval record]
-    API --> Approval
-    Approval --> Core
-    Core --> DB[(PayOps database)]
-    Agent --> DB
-    Core --> Ledger[Go Ledger Engine]
-    Ledger --> LedgerDB[(Ledger PostgreSQL)]
+flowchart TB
+    Goal["Classify and scope user objective"] --> Next{"Select next action"}
+    Next -->|More evidence needed| Tools["Select and validate a permitted read-only tool"]
+    Tools --> Observe["Execute tool and observe evidence"]
+    Observe --> State["Update investigation state and hypotheses"]
+    State --> Next
+    Next -->|Ready to report or budget reached| Report["Validate findings and generate report"]
+    Report -->|Eligible correction| Human["Human approval before execution"]
 ```
 
-Money is recorded and compared in integer minor units. Deterministic reconciliation stores time-scoped results that the agent can explain through evidence. A signed session scopes reads and actions to a merchant. Approval execution claims one eligible record, revalidates state and financial impact, and writes audit state in the same transaction.
+Deterministic rules derive available actions and enforce merchant scope, duplicate-call checks, and execution budgets. Approval execution revalidates financial state and commits the simulated correction and audit event in one transaction.
 
-The Go adapter uses the published Ledger Engine transfer and account-history APIs at a pinned revision. Compose uses separate application and upstream databases. The demo links up to 24 eligible captures per merchant to live Go journals, including `PAY-1043`. Payment and reconciliation screens distinguish verified journals, synthetic fixtures, and unavailable evidence.
+## Engineering verification
 
-[Architecture, contracts, and design decisions](docs/ARCHITECTURE.md) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
-
-## Verification
-
-```shell
-python -m pytest --cov=app --cov-report=term-missing
-python -m ruff check backend evaluations scripts
-npm --prefix frontend test
-npm --prefix frontend run lint
-npm --prefix frontend run build
-npm --prefix frontend exec -- playwright install chromium
-npm --prefix frontend run test:e2e
-```
-
-Playwright starts a fresh temporary SQLite workspace on port 8010. Set `PAYOPS_E2E_DATABASE_URL` to test a dedicated PostgreSQL database, or `PAYOPS_BASE_URL` to use a separately managed server with a disposable database. The browser suite adds synthetic incidents, investigations and approvals.
-
-On PowerShell set `$env:PYTHONPATH = 'backend'` before running the benchmark. Use `export PYTHONPATH=backend` on POSIX.
-
-```shell
-python -m evaluations.run --require-pass
-python -m evaluations.v2 --require-pass
-python scripts/benchmark.py
-```
-
-See the [V2 acceptance results](docs/V2_UPGRADE_PLAN.md), [V2 benchmark](docs/benchmark-v2.json), and [V1 verification record](docs/PROGRESS.md). The recorded evaluations measure behavior on synthetic scenarios. Real-model accuracy, costs, and latency require separately configured credentials and evaluation.
-
-## Repository
-
-| Path | Contents |
+| V2 merge CI | Result |
 | --- | --- |
-| `frontend/` | React/TypeScript workspace, component tests, Playwright |
-| `backend/` | FastAPI, database migrations, finance, workflow, approvals, tests |
-| `services/ledger/` | Build definition for the upstream Go service |
-| `evaluations/` | Seeded scenarios, scoring, and reports |
-| `scripts/` | Demo startup, environment generation and benchmarks |
-| `docs/` | Architecture, verification, demo and interview guides |
-| `.github/workflows/` | CI verification workflow for GitHub |
+| GitHub Actions | **3/3 jobs passed** on `main` at `735e936` |
+| Backend | **141 tests passed**, **89% app line coverage**, including live Go ledger integration |
+| Frontend | **17 tests passed** in Vitest and **7 Playwright scenarios passed on each database**, SQLite and PostgreSQL |
+| Docker Compose | Healthy PostgreSQL, Go ledger, and PayOps services. The smoke test verified live journal evidence, approval, execution, audit, and clean reconciliation. |
 
-## Submission notes
+[GitHub Actions run](https://github.com/ulekarsiddhant0-boop/payops-ai/actions/runs/47605098659) · [Verification history and reproduction commands](docs/VERIFICATION.md)
 
-The application is scoped to synthetic operations and disposable reviewer environments. A shared synthetic preview can use the fixed [read-only viewer](docs/DEPLOYMENT.md#shared-synthetic-preview). Production use would require authenticated workspace membership, externally retained audit records, payment-provider contracts, and separate security and finance validation.
+### Offline investigation evaluation
 
-[Interview guide with 44 questions and practice exercises](docs/INTERVIEW_GUIDE.md)
+The adaptive workflow completed **81/81 controlled offline scenarios**, with **zero unsupported claims** under the fixture rubric and **zero unauthorized tool executions**. The suite uses fresh synthetic SQLite fixtures, simulated provider decisions, and injected faults.
+
+| Workflow | Correct lead finding or abstention | Mean recorded tool calls |
+| --- | ---: | ---: |
+| Single-record baseline | 26 / 81 | — |
+| Fixed multi-source workflow | 81 / 81 | 6.35 |
+| Adaptive investigation workflow | 81 / 81 | 3.26 |
+
+The adaptive workflow matched the fixed workflow's correct-outcome rate and used **approximately 48.7% fewer calls** using the displayed averages, including retries. [Methodology](evaluations/README.md) · [Scenario-level results](evaluations/v2-results.json)
+
+OpenAI and Gemini integrations are implemented. A `gpt-4.1-mini` trial hit a provider rate limit, and deterministic fallback completed the scenario. **Hosted-model performance evaluation remains pending.**
+
+### Performance and scope
+
+In the local 10,000-payment SQLite benchmark, V2 reconciliation was slower than V1 (median/P95 **10.22/16.49 s** versus **1.45/3.14 s**). Investigation also slowed (**1.13/1.75 s** versus **0.23/0.37 s**). The measurements use one synthetic merchant, one process, in-process HTTP, and a simulated provider. [V1 artifact](docs/benchmark-results.json) · [V2 artifact](docs/benchmark-v2.json) · [Full benchmark comparison and limits](docs/VERIFICATION.md#performance-benchmarks)
+
+Payments and corrections are synthetic. The interactive demo restricts each browser to analyst and approver roles in a temporary workspace. The shared synthetic preview uses a fixed viewer for read-only access. [Preview configuration](docs/DEPLOYMENT.md#shared-synthetic-preview)
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [Architecture](docs/ARCHITECTURE.md) · [Decision records](docs/decisions/) | Service boundaries, finance, reconciliation, and ledger recovery |
+| [Deployment](docs/DEPLOYMENT.md) · [Product walkthrough](docs/PRODUCT_WALKTHROUGH.md) | Setup, smoke tests, and workspace usage |
+| [Verification](docs/VERIFICATION.md) · [Changelog](docs/CHANGELOG.md) | Reproduction, benchmarks, release history, and known gaps |
+| [Evaluation methodology](evaluations/README.md) | Synthetic fixtures, comparators, and scoring |
+
+Developed with Codex assistance.

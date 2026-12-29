@@ -8,7 +8,7 @@ The upgrade starts from commit `02f4060`. Keep the existing dashboard, financial
 | --- | --- |
 | Local backend | 114 passed, two live Go tests skipped, 87% line coverage |
 | Local frontend | 11 tests passed and the TypeScript/Vite production bundle built |
-| GitHub verification of the same baseline | Both jobs passed on `02f4060`. The backend passed 116 tests, including live Go. The browser suite passed six scenarios on each database. [Baseline workflow](https://github.com/ulekarsiddhant0-boop/payops-ai/actions/runs/47533614161) |
+| GitHub verification of the same baseline | Both jobs passed. The publication run exercised 116 backend tests including live Go, and six browser scenarios on each database. [Baseline workflow](https://github.com/ulekarsiddhant0-boop/payops-ai/actions/runs/47533614161) |
 | Evaluation | V1 artifact reports 61 of 61 and a 21 of 61 single-record baseline. |
 | Performance | Latest V1 benchmark measured 10,000 fixture payments on SQLite and in-process HTTP. Reconciliation took 1,446.44 ms median and 3,140.01 ms P95. |
 | Docker | Compose CLI available. Local engine access remains blocked. |

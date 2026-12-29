@@ -4,8 +4,9 @@ export type Session = {
   role: Role
   merchant: Merchant
   actor: string
-  access_mode?: 'local' | 'hosted_readonly'
+  access_mode?: 'local' | 'hosted_readonly' | 'hosted_interactive'
   read_only?: boolean
+  workspace_id?: string
 }
 export type RecordData = Record<string, unknown>
 export type Page<T> = { items: T[]; total: number; limit: number; offset: number }
@@ -210,6 +211,16 @@ export type Anomaly = RecordData & {
   payment_id?: string | null
 }
 
+export type SettingsResponse = RecordData & {
+  anomaly_thresholds?: {
+    signal: string
+    label: string
+    unit: 'percent' | 'count'
+    min_change: number
+    description?: string | null
+  }[]
+}
+
 export type TrendPoint = { date: string; count: number; volume_minor: number; success_rate: number }
 
 export type Overview = {
@@ -312,6 +323,10 @@ export function queryString(values: Record<string, string | number | undefined>)
 
 export function startSession(role: Role, merchant: Merchant) {
   return post<Session>('/session', { role, merchant })
+}
+
+export function resetDemoSession() {
+  return post<Session>('/session/reset')
 }
 
 export async function getSession() {

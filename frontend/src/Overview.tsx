@@ -23,6 +23,14 @@ export function OverviewPage({ session }: { session: Session }) {
         <Link to="/reconciliation" className="button secondary"><GitCompareArrows size={16} />{session.read_only ? 'Reconciliation history' : 'Reconcile'}</Link>
         <Link to="/investigations" className="button primary"><Sparkles size={16} />{session.read_only ? 'Saved investigations' : 'New investigation'}</Link>
       </PageTitle>
+      {session.access_mode === 'hosted_interactive' && <Panel className="stack-panel" title="Try the PAY-1043 settlement retry" description="This demo uses synthetic financial data, a simulated investigation provider and ledger evidence from fixtures.">
+        <ol className="demo-steps">
+          <li>Open <Link className="record-link" to="/reconciliation">Reconciliation</Link>, enter <strong className="mono">PAY-1043</strong> in <strong>Payment ID</strong> and select <strong>Start run</strong>.</li>
+          <li>Open <strong>Delayed Settlement</strong> and select <strong>Investigate discrepancy</strong>. Start the investigation and review its evidence and proposed action.</li>
+          <li>Switch to <strong>Approver</strong> in the top-right menu, approve and execute the simulated retry.</li>
+          <li>Reconcile <strong className="mono">PAY-1043</strong> again and check the <Link className="record-link" to="/audit">Audit log</Link> for the execution.</li>
+        </ol>
+      </Panel>}
       {overview.isPending && <Loading />}
       {overview.isError && <ErrorState error={overview.error} retry={() => void overview.refetch()} />}
       {overview.data && <OverviewContent data={overview.data} />}

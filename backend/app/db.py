@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Lock
+from threading import Lock, RLock
 from typing import Any
 from uuid import uuid4
 
@@ -41,11 +41,12 @@ class Database:
         self._keeper = None
         self._pool: ConnectionPool | None = None
         self._pool_lock = Lock()
+        self._memory_lock = RLock()
         if self.shared_memory:
             self.location = f"file:payops-{uuid4().hex}?mode=memory&cache=shared"
 
-    def _open_sqlite(self) -> sqlite3.Connection:
-        raw = sqlite3.connect(self.location, timeout=15, uri=self.shared_memory)
+    def _open_sqlite(self, *, keeper: bool = False) -> sqlite3.Connection:
+        raw = sqlite3.connect(self.location, timeout=15, uri=self.shared_memory, check_same_thread=not keeper)
         raw.row_factory = sqlite3.Row
         raw.execute("PRAGMA foreign_keys = ON")
         raw.execute("PRAGMA busy_timeout = 15000")
@@ -69,12 +70,21 @@ class Database:
                     yield raw
             except (PoolTimeout, TooManyRequests) as exc:
                 raise DatabaseUnavailable("The database is temporarily unavailable.") from exc
-        else:
-            raw = self._open_sqlite()
-            try:
+        elif self.shared_memory:
+            # Shared-cache SQLite cannot wait for a table lock via busy_timeout.
+            with self._memory_lock, self._sqlite_connection() as raw:
                 yield raw
-            finally:
-                raw.close()
+        else:
+            with self._sqlite_connection() as raw:
+                yield raw
+
+    @contextmanager
+    def _sqlite_connection(self) -> Iterator[sqlite3.Connection]:
+        raw = self._open_sqlite()
+        try:
+            yield raw
+        finally:
+            raw.close()
 
     @contextmanager
     def connect(self) -> Iterator[Connection]:
@@ -108,7 +118,7 @@ class Database:
         if self.postgres:
             self._postgres_pool().wait(timeout=20)
         if self.shared_memory and self._keeper is None:
-            self._keeper = self._open_sqlite()
+            self._keeper = self._open_sqlite(keeper=True)
         if not self.postgres and not self.shared_memory:
             Path(self.location).resolve().parent.mkdir(parents=True, exist_ok=True)
             with self._connection() as raw:
@@ -129,14 +139,26 @@ class Database:
         with self.connect() as conn:
             conn.execute("SELECT 1").fetchone()
 
+    def clone_in_memory(self) -> Database:
+        copy = Database(":memory:")
+        copy._keeper = copy._open_sqlite(keeper=True)
+        try:
+            with self._connection() as source:
+                source.backup(copy._keeper)
+        except BaseException:
+            copy.close()
+            raise
+        return copy
+
     def close(self) -> None:
         with self._pool_lock:
             if self._pool is not None:
                 self._pool.close()
                 self._pool = None
-        if self._keeper is not None:
-            self._keeper.close()
-            self._keeper = None
+        with self._memory_lock:
+            if self._keeper is not None:
+                self._keeper.close()
+                self._keeper = None
 
 
 def configured_database() -> Database:
