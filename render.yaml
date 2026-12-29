@@ -9,8 +9,8 @@ services:
     envVars:
       - key: PAYOPS_ACCESS_MODE
         value: hosted_interactive
-      - key: PAYOPS_DATABASE_URL
-        value: sqlite:////app/.data/payops.sqlite3
+      # hosted_interactive clones an in-memory SQLite template per browser session,
+      # so PAYOPS_DATABASE_URL is intentionally omitted here.
       - key: PAYOPS_AI_PROVIDER
         value: simulated
       - key: PAYOPS_SECURE_COOKIE
