@@ -88,14 +88,30 @@ def payment_scope(merchant: str, filters: dict, provider_only: bool = False) -> 
     return f"SELECT p.* FROM {table} p WHERE " + " AND ".join(clauses), params
 
 
-def _related(conn: Connection, table: str, scope: tuple[str, list[str]], order: str) -> dict[str, list[dict]]:
-    sql, params = scope
+def _related(
+    conn: Connection,
+    table: str,
+    scope: tuple[str, list[str]],
+    order: str,
+    *,
+    merchant: str | None = None,
+) -> dict[str, list[dict]]:
     grouped = defaultdict(list)
-    for row in conn.execute(
-        f"WITH scoped AS ({sql}) SELECT r.* FROM {table} r JOIN scoped p ON "
-        f"r.payment_id=p.id AND r.merchant_id=p.merchant_id ORDER BY {order}",
-        params,
-    ):
+    if merchant is not None:
+        # Fast path for unfiltered full-merchant reconciliation: avoid re-materializing
+        # the scoped payments CTE and joining it five separate times.
+        rows = conn.execute(
+            f"SELECT * FROM {table} WHERE merchant_id=? ORDER BY {order}",
+            (merchant,),
+        )
+    else:
+        sql, params = scope
+        rows = conn.execute(
+            f"WITH scoped AS ({sql}) SELECT r.* FROM {table} r JOIN scoped p ON "
+            f"r.payment_id=p.id AND r.merchant_id=p.merchant_id ORDER BY {order}",
+            params,
+        )
+    for row in rows:
         grouped[row["payment_id"]].append(dict(row))
     return grouped
 
@@ -188,15 +204,16 @@ def _inspect(payment: dict, provider: list[dict], settlements: list[dict], ledge
 
 def calculate_run(conn: Connection, merchant: str, filters: dict, now: datetime, live: dict) -> dict:
     scope = payment_scope(merchant, filters)
+    unfiltered_merchant = merchant if not filters else None
     payments = list(conn.execute(scope[0] + " ORDER BY p.id", scope[1]))
-    provider = _related(conn, "provider_payments", scope, "r.occurred_at DESC, r.id DESC")
-    settlements = _related(conn, "settlements", scope, "r.created_at DESC, r.id DESC")
-    ledger_rows = _related(conn, "ledger_observations", scope, "r.observed_at DESC, r.reference DESC")
+    provider = _related(conn, "provider_payments", scope, "occurred_at DESC, id DESC" if unfiltered_merchant else "r.occurred_at DESC, r.id DESC", merchant=unfiltered_merchant)
+    settlements = _related(conn, "settlements", scope, "created_at DESC, id DESC" if unfiltered_merchant else "r.created_at DESC, r.id DESC", merchant=unfiltered_merchant)
+    ledger_rows = _related(conn, "ledger_observations", scope, "observed_at DESC, reference DESC" if unfiltered_merchant else "r.observed_at DESC, r.reference DESC", merchant=unfiltered_merchant)
     intents = {row["payment_id"]: row for row in conn.execute(
         "SELECT payment_id,intent_id,status FROM ledger_link_intents WHERE merchant_id=?", (merchant,),
     )}
-    duplicate_events = _related(conn, "payment_events", scope, "r.occurred_at, r.id")
-    refunds = _related(conn, "refunds", scope, "r.occurred_at, r.id")
+    duplicate_events = _related(conn, "payment_events", scope, "occurred_at, id" if unfiltered_merchant else "r.occurred_at, r.id", merchant=unfiltered_merchant)
+    refunds = _related(conn, "refunds", scope, "occurred_at, id" if unfiltered_merchant else "r.occurred_at, r.id", merchant=unfiltered_merchant)
     findings = []
     matched = 0
     now_text = iso(now)
